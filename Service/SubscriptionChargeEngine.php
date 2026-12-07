@@ -9,14 +9,15 @@ use Gtstudio\Ebizcharge\Api\SubscriptionChargeRepositoryInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionRepositoryInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionScheduleInterface;
 use Gtstudio\Ebizcharge\Gateway\Config\Config;
+use Gtstudio\Ebizcharge\Gateway\Http\RenewalDeclinedException;
 use Gtstudio\Ebizcharge\Logger\Logger;
 use Gtstudio\Ebizcharge\Model\SubscriptionChargeFactory;
 use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\Event\ManagerInterface;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Sales\Api\OrderRepositoryInterface;
 
-/** Processes one pending subscription charge. */
 class SubscriptionChargeEngine implements SubscriptionChargeEngineInterface
 {
     public function __construct(
@@ -28,9 +29,9 @@ class SubscriptionChargeEngine implements SubscriptionChargeEngineInterface
         private readonly SubscriptionEmailNotifier $notifier,
         private readonly ResourceConnection $resource,
         private readonly OrderRepositoryInterface $orderRepository,
-        private readonly CorrelationIdProvider $correlationId,
         private readonly Config $config,
         private readonly Logger $logger,
+        private readonly ManagerInterface $events
     ) {
     }
 
@@ -48,14 +49,19 @@ class SubscriptionChargeEngine implements SubscriptionChargeEngineInterface
             return false;
         }
 
-        // Acquire — flip status from pending to in_progress as the lock signal
+        $subscription = $this->subscriptionRepository->getById($charge->getSubscriptionId());
+        if (!$this->config->isSubscriptionBillingEnabled($subscription->getStoreId())) {
+            return false;
+        }
+
+        // Claim the attempt before sending a payment request.
         $connection->beginTransaction();
         try {
             $rowsAffected = $connection->update(
                 $this->resource->getTableName('gtstudio_ebizcharge_subscription_charge'),
                 [
                     SubscriptionChargeInterface::STATUS => SubscriptionChargeInterface::STATUS_IN_PROGRESS,
-                    SubscriptionChargeInterface::ATTEMPTED_AT => date('Y-m-d H:i:s'),
+                    SubscriptionChargeInterface::ATTEMPTED_AT => gmdate('Y-m-d H:i:s'),
                 ],
                 [
                     'entity_id = ?' => $chargeId,
@@ -67,7 +73,7 @@ class SubscriptionChargeEngine implements SubscriptionChargeEngineInterface
             $connection->rollBack();
             $this->logger->error('subscription.charge.lock_failed', [
                 'charge_id' => $chargeId,
-                'message' => $e->getMessage(),
+                'reason' => $e::class,
             ]);
             return false;
         }
@@ -90,34 +96,94 @@ class SubscriptionChargeEngine implements SubscriptionChargeEngineInterface
 
         try {
             $orderId = $this->orderBuilder->placeOrder($subscription, $charge->getCorrelationId());
-            $this->onSuccess($charge, $subscription, $orderId);
-            return true;
-        } catch (\Throwable $exception) {
-            $this->onFailure($charge, $subscription, $exception);
+        } catch (RenewalDeclinedException) {
+            $connection->beginTransaction();
+            try {
+                $this->onDecline($charge, $subscription);
+                $connection->commit();
+            } catch (\Throwable $e) {
+                $connection->rollBack();
+                $this->markForReview($charge, $e);
+                return false;
+            }
+            $this->notifyDecline($subscription, $charge);
             return false;
+        } catch (\Throwable $e) {
+            $this->markForReview($charge, $e);
+            return false;
+        }
+
+        $connection->beginTransaction();
+        try {
+            $this->onSuccess($charge, $subscription, $orderId);
+            $connection->commit();
+        } catch (\Throwable $e) {
+            $connection->rollBack();
+            $this->markForReview($charge, $e);
+            return false;
+        }
+        return true;
+    }
+
+    public function reconcileApprovedOrder(int $chargeId, int $orderId, bool $apply): void
+    {
+        $connection = $this->resource->getConnection();
+        $table = $this->resource->getTableName('gtstudio_ebizcharge_subscription_charge');
+        $connection->beginTransaction();
+        try {
+            $query = $connection->select()->from($table, ['entity_id'])
+                ->where('entity_id = ?', $chargeId)->forUpdate();
+            if ($connection->fetchOne($query) === false) {
+                throw new LocalizedException(__('The renewal attempt does not exist.'));
+            }
+            $charge = $this->chargeRepository->getById($chargeId);
+            $attemptedAt = $charge->getAttemptedAt();
+            $stale = $charge->getStatus() === SubscriptionChargeInterface::STATUS_IN_PROGRESS
+                && $attemptedAt !== null
+                && $attemptedAt < gmdate('Y-m-d H:i:s', time() - 900);
+            if ($charge->getStatus() !== SubscriptionChargeInterface::STATUS_REVIEW && !$stale) {
+                throw new LocalizedException(__('The renewal attempt is already resolved or still in progress.'));
+            }
+
+            $subscription = $this->subscriptionRepository->getById($charge->getSubscriptionId());
+            $order = $this->orderRepository->get($orderId);
+            $payment = $order->getPayment();
+            if ($payment === null
+                || $payment->getMethod() !== Config::METHOD_CODE_VAULT
+                || $order->getState() === 'canceled'
+                || (int) $order->getCustomerId() !== $subscription->getCustomerId()
+                || (int) $order->getStoreId() !== $subscription->getStoreId()
+                || (int) $payment->getAdditionalInformation('gtstudio_subscription_id') !== $charge->getSubscriptionId()
+                || (string) $payment->getAdditionalInformation('gtstudio_correlation_id') !== $charge->getCorrelationId()
+                || $charge->getCorrelationId() === ''
+                || $payment->getAdditionalInformation('gtstudio_result_code') !== 'A'
+                || trim((string) $payment->getLastTransId()) === ''
+                || substr($charge->getScheduledFor(), 0, 10) !== $subscription->getNextBillDate()
+            ) {
+                throw new LocalizedException(__('The order does not match this approved renewal attempt.'));
+            }
+
+            if ($apply) {
+                $this->onSuccess($charge, $subscription, $orderId);
+            }
+            $connection->commit();
+        } catch (\Throwable $e) {
+            $connection->rollBack();
+            throw $e;
         }
     }
 
-    private function onSuccess(
-        SubscriptionChargeInterface $charge,
-        SubscriptionInterface $subscription,
-        int $orderId
-    ): void {
+    private function onSuccess(SubscriptionChargeInterface $charge, SubscriptionInterface $subscription, int $orderId): void
+    {
         $charge->setStatus(SubscriptionChargeInterface::STATUS_SUCCEEDED);
+        $charge->setErrorMessage(null);
         $charge->setMagentoOrderId($orderId);
-        try {
-            $order = $this->orderRepository->get($orderId);
-            $refNum = trim((string) ($order->getPayment()?->getLastTransId() ?? ''));
-            if ($refNum !== '') {
-                $charge->setGatewayRefNum($refNum);
-            }
-        } catch (\Throwable $exception) {
-            $this->logger->warning('subscription.charge.reference_lookup_failed', [
-                'charge_id' => $charge->getEntityId(),
-                'order_id' => $orderId,
-                'reason' => $exception::class,
-            ]);
+        $order = $this->orderRepository->get($orderId);
+        $refNum = trim((string) ($order->getPayment()?->getLastTransId() ?? ''));
+        if ($refNum === '') {
+            throw new \RuntimeException('The renewal order has no payment reference.');
         }
+        $charge->setGatewayRefNum($refNum);
         $this->chargeRepository->save($charge);
 
         $this->schedule->advanceSubscription($subscription);
@@ -130,13 +196,22 @@ class SubscriptionChargeEngine implements SubscriptionChargeEngineInterface
         ]);
     }
 
-    private function onFailure(
-        SubscriptionChargeInterface $charge,
-        SubscriptionInterface $subscription,
-        \Throwable $exception
-    ): void {
+    private function markForReview(SubscriptionChargeInterface $charge, \Throwable $exception): void
+    {
+        $charge->setStatus(SubscriptionChargeInterface::STATUS_REVIEW);
+        $charge->setErrorMessage((string) __('Check the payment outcome before retrying.'));
+        $this->chargeRepository->save($charge);
+        $this->logger->error('subscription.charge.needs_review', [
+            'charge_id' => $charge->getEntityId(),
+            'correlation_id' => $charge->getCorrelationId(),
+            'reason' => $exception::class,
+        ]);
+    }
+
+    private function onDecline(SubscriptionChargeInterface $charge, SubscriptionInterface $subscription): void
+    {
         $charge->setStatus(SubscriptionChargeInterface::STATUS_FAILED);
-        $charge->setErrorMessage(substr($this->safeFailureMessage($exception), 0, 4096));
+        $charge->setErrorMessage((string) __('Card declined.'));
         $this->chargeRepository->save($charge);
 
         $subscription->setFailureCount($subscription->getFailureCount() + 1);
@@ -160,58 +235,50 @@ class SubscriptionChargeEngine implements SubscriptionChargeEngineInterface
             'subscription_id' => $subscription->getEntityId(),
             'failure_count' => $subscription->getFailureCount(),
             'subscription_status' => $subscription->getStatus(),
-            'error' => $exception->getMessage(),
         ]);
-
-        // Customer notification — best-effort, never let a notification failure mask a charge failure
-        try {
-            $this->notifier->notifyChargeFailed($subscription, $charge);
-        } catch (\Throwable $emailError) {
-            $this->logger->warning('subscription.charge.failed.notification_send_error', [
-                'charge_id' => $charge->getEntityId(),
-                'message' => $emailError->getMessage(),
-            ]);
-        }
 
         if ($subscription->getStatus() !== SubscriptionInterface::STATUS_CANCELLED) {
             $this->queueRetry($charge, $subscription);
         }
     }
 
+    private function notifyDecline(SubscriptionInterface $subscription, SubscriptionChargeInterface $charge): void
+    {
+        try {
+            if ($subscription->getStatus() === SubscriptionInterface::STATUS_CANCELLED) {
+                $this->events->dispatch('gtstudio_ebizcharge_subscription_cancelled', [
+                    'subscription' => $subscription,
+                    'reason' => 'payment_declines',
+                ]);
+            } else {
+                $this->notifier->notifyChargeFailed($subscription, $charge);
+            }
+        } catch (\Throwable $emailError) {
+            $this->logger->warning('subscription.charge.failed.notification_send_error', [
+                'charge_id' => $charge->getEntityId(),
+                'reason' => $emailError::class,
+            ]);
+        }
+
+    }
+
     private function queueRetry(
         SubscriptionChargeInterface $failedCharge,
         SubscriptionInterface $subscription
     ): void {
-        try {
-            $retry = $this->chargeFactory->create();
-            $retry->setSubscriptionId((int) $subscription->getEntityId());
-            $retry->setScheduledFor($failedCharge->getScheduledFor());
-            $retry->setStatus(SubscriptionChargeInterface::STATUS_PENDING);
-            $retry->setAttemptCount($failedCharge->getAttemptCount() + 1);
-            $this->correlationId->reset();
-            $retry->setCorrelationId($this->correlationId->get());
-            $this->chargeRepository->save($retry);
-            $this->logger->info('subscription.charge.retry_queued', [
-                'subscription_id' => $subscription->getEntityId(),
-                'failed_charge_id' => $failedCharge->getEntityId(),
-                'retry_charge_id' => $retry->getEntityId(),
-                'attempt_count' => $retry->getAttemptCount(),
-            ]);
-        } catch (\Throwable $e) {
-            // A duplicate means another worker already queued the same immutable attempt.
-            $this->logger->warning('subscription.charge.retry_queue_failed', [
-                'subscription_id' => $subscription->getEntityId(),
-                'failed_charge_id' => $failedCharge->getEntityId(),
-                'reason' => $e::class,
-            ]);
-        }
-    }
-
-    private function safeFailureMessage(\Throwable $error): string
-    {
-        if ($error instanceof LocalizedException) {
-            return $error->getMessage();
-        }
-        return (string) __('The scheduled subscription charge could not be processed.');
+        $retry = $this->chargeFactory->create();
+        $retry->setSubscriptionId((int) $subscription->getEntityId());
+        $retry->setScheduledFor($failedCharge->getScheduledFor());
+        $retry->setAvailableAt(gmdate('Y-m-d H:i:s', time() + 86400));
+        $retry->setStatus(SubscriptionChargeInterface::STATUS_PENDING);
+        $retry->setAttemptCount($failedCharge->getAttemptCount() + 1);
+        $retry->setCorrelationId($failedCharge->getCorrelationId());
+        $this->chargeRepository->save($retry);
+        $this->logger->info('subscription.charge.retry_queued', [
+            'subscription_id' => $subscription->getEntityId(),
+            'failed_charge_id' => $failedCharge->getEntityId(),
+            'retry_charge_id' => $retry->getEntityId(),
+            'attempt_count' => $retry->getAttemptCount(),
+        ]);
     }
 }

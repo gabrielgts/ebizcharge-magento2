@@ -86,7 +86,7 @@ class LegacyTokenMigrator
                     'Customer %d (ebzc=%s): %s',
                     $magentoCustomerId,
                     $ebzcCustomerId,
-                    $e->getMessage()
+                    $e::class
                 );
                 continue;
             }
@@ -136,7 +136,7 @@ class LegacyTokenMigrator
                         $magentoCustomerId,
                         $methodId,
                         $type,
-                        $e->getMessage()
+                        $e::class
                     );
                 }
             }
@@ -168,11 +168,13 @@ class LegacyTokenMigrator
             $endpoint = $this->config->getEndpointUrl();
             return $this->clientFactory->create($endpoint, [
                 'soap_version' => SOAP_1_1,
+                'location' => Config::resolveServiceLocation($endpoint),
                 'exceptions' => true,
                 'cache_wsdl' => WSDL_CACHE_BOTH,
                 'connection_timeout' => $this->config->getSoapConnectTimeout(),
                 // phpcs:ignore Magento2.Functions.DiscouragedFunction.Discouraged -- SOAP TLS context.
                 'stream_context' => stream_context_create([
+                    'http' => ['follow_location' => 0, 'timeout' => $this->config->getSoapReadTimeout()],
                     'ssl' => [
                         'verify_peer' => true,
                         'verify_peer_name' => true,
@@ -182,7 +184,7 @@ class LegacyTokenMigrator
                 ]),
             ]);
         } catch (\Throwable $e) {
-            $this->logger->error('migration.client_init_failed', ['message' => $e->getMessage()]);
+            $this->logger->error('migration.client_init_failed', ['message' => $e::class]);
             return null;
         }
     }

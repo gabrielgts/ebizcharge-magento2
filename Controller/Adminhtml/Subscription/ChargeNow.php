@@ -4,6 +4,8 @@ namespace Gtstudio\Ebizcharge\Controller\Adminhtml\Subscription;
 
 class ChargeNow extends AbstractAction
 {
+    public const ADMIN_RESOURCE = 'Gtstudio_Ebizcharge::subscription_charge';
+
     protected function doAction(int $subscriptionId): void
     {
         $chargeId = $this->lifecycle->chargeNow($subscriptionId);

@@ -50,6 +50,7 @@ class VaultProfileDataBuilder implements BuilderInterface
 
         return [
             '__vault_profile' => [
+                'required' => (bool) $payment->getAdditionalInformation('gtstudio_subscription_checkout'),
                 'magento_customer_id' => $customerId,
                 'customer' => array_filter([
                     'CustomerId' => $ebizCustomerId,

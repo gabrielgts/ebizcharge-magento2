@@ -3,17 +3,15 @@
 namespace Gtstudio\Ebizcharge\Gateway\Http;
 
 use Magento\Payment\Gateway\Http\ClientException;
-use SoapFault;
 
 /** Preserves internal SOAP fault context. */
 class SoapFaultException extends ClientException
 {
     public function __construct(
         private readonly string $faultCode,
-        private readonly string $faultString,
-        SoapFault $cause
+        private readonly string $faultString
     ) {
-        parent::__construct(__('Gateway communication error.'), $cause);
+        parent::__construct(__('Gateway communication error.'));
     }
 
     public function isNotFound(): bool

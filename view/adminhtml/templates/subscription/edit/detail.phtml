@@ -58,23 +58,15 @@ $color = $statusColors[$status] ?? '#666';
 
         <div class="actions-toolbar" style="margin-top:16px;">
             <?php if (!in_array($status, ['cancelled', 'completed', 'expired'], true)): ?>
-                <?php if (in_array($status, ['paused', 'failing'], true)): ?>
-                    <a href="<?= $block->escapeUrl($block->getActionUrl('resume')) ?>" class="action-default scalable">
-                        <span><?= $block->escapeHtml(__('Resume')) ?></span>
-                    </a>
-                <?php else: ?>
-                    <a href="<?= $block->escapeUrl($block->getActionUrl('pause')) ?>" class="action-default scalable">
-                        <span><?= $block->escapeHtml(__('Pause')) ?></span>
-                    </a>
-                <?php endif; ?>
-                <?php if ($status === 'active'): ?>
-                    <a href="<?= $block->escapeUrl($block->getActionUrl('chargeNow')) ?>" class="action-default scalable">
-                        <span><?= $block->escapeHtml(__('Charge Now')) ?></span>
-                    </a>
-                <?php endif; ?>
-                <a href="<?= $block->escapeUrl($block->getActionUrl('cancel')) ?>" class="action-default scalable" onclick="return confirm('<?= $block->escapeJs(__('Cancel this subscription? This is permanent.')) ?>');">
-                    <span><?= $block->escapeHtml(__('Cancel')) ?></span>
-                </a>
+                <?php $actions = $block->getAllowedActions($status); ?>
+                <?php foreach ($actions as $action => $label): ?>
+                    <form method="post" action="<?= $block->escapeUrl($block->getActionUrl($action)) ?>">
+                        <input type="hidden" name="form_key" value="<?= $block->escapeHtmlAttr($block->getFormKey()) ?>">
+                        <button type="submit" class="action-default scalable">
+                            <span><?= $block->escapeHtml($label) ?></span>
+                        </button>
+                    </form>
+                <?php endforeach; ?>
             <?php endif; ?>
             <a href="<?= $block->escapeUrl($block->getBackUrl()) ?>" class="back action-default scalable" style="margin-left:24px;">
                 <span><?= $block->escapeHtml(__('Back to list')) ?></span>

@@ -16,12 +16,10 @@ use Magento\Vault\Model\Ui\VaultConfigProvider;
 /** Rejects recurring-product checkout before payment unless a reusable card can be attached. */
 class ValidateSubscriptionCheckout implements ObserverInterface
 {
-    private const SUPPORTED_PRODUCT_TYPES = [
-        ProductType::TYPE_SIMPLE,
-        ProductType::TYPE_VIRTUAL,
-    ];
-
-    public function __construct(private readonly ProductRepositoryInterface $productRepository)
+    public function __construct(
+        private readonly ProductRepositoryInterface $productRepository,
+        private readonly Config $config
+    )
     {
     }
 
@@ -31,12 +29,17 @@ class ValidateSubscriptionCheckout implements ObserverInterface
         if (!$quote instanceof Quote || $this->isRenewal($quote) || !$this->hasSubscriptionItems($quote)) {
             return;
         }
+        $payment = $quote->getPayment();
+        $method = (string) $payment->getMethod();
+        if (!$this->config->isSubscriptionBillingEnabled((int) $quote->getStoreId())) {
+            if (in_array($method, [Config::METHOD_CODE, Config::METHOD_CODE_VAULT], true)) {
+                throw new LocalizedException(__('This payment method is unavailable for subscriptions.'));
+            }
+            return;
+        }
         if ((int) ($quote->getCustomerId() ?? 0) <= 0) {
             throw new LocalizedException(__('Please sign in before purchasing a subscription product.'));
         }
-
-        $payment = $quote->getPayment();
-        $method = (string) $payment->getMethod();
         $newCardWillBeSaved = $method === Config::METHOD_CODE
             && (bool) $payment->getAdditionalInformation(VaultConfigProvider::IS_ACTIVE_CODE);
         $savedCardSelected = $method === Config::METHOD_CODE_VAULT
@@ -46,6 +49,11 @@ class ValidateSubscriptionCheckout implements ObserverInterface
             throw new LocalizedException(__(
                 'Subscription products require an EBizCharge card saved to your account.'
             ));
+        }
+
+        $order = $observer->getEvent()->getData('order');
+        if ($order instanceof \Magento\Sales\Api\Data\OrderInterface) {
+            $order->getPayment()?->setAdditionalInformation('gtstudio_subscription_checkout', true);
         }
     }
 
@@ -74,7 +82,7 @@ class ValidateSubscriptionCheckout implements ObserverInterface
                 continue;
             }
             $hasSubscriptionItems = true;
-            if (!in_array($product->getTypeId(), self::SUPPORTED_PRODUCT_TYPES, true)) {
+            if (!in_array($product->getTypeId(), [ProductType::TYPE_SIMPLE, ProductType::TYPE_VIRTUAL], true)) {
                 throw new LocalizedException(__(
                     'Subscription product %1 uses an unsupported product type.',
                     $item->getName()

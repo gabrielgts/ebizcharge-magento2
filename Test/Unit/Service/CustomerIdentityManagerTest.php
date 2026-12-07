@@ -13,7 +13,6 @@ use Gtstudio\Ebizcharge\Service\CustomerIdentityStorage;
 use Magento\Framework\Exception\LocalizedException;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
-use SoapFault;
 
 class CustomerIdentityManagerTest extends TestCase
 {
@@ -69,8 +68,7 @@ class CustomerIdentityManagerTest extends TestCase
             if ($method === 'GetCustomer') {
                 throw new SoapFaultException(
                     's:NotFound',
-                    'Customer Not Found',
-                    new SoapFault('s:NotFound', 'Customer Not Found')
+                    'Customer Not Found'
                 );
             }
             if ($method === 'AddCustomer') {
@@ -102,8 +100,7 @@ class CustomerIdentityManagerTest extends TestCase
                 if ($lookupCount === 1) {
                     throw new SoapFaultException(
                         's:NotFound',
-                        'Not Found',
-                        new SoapFault('s:NotFound', 'Not Found')
+                        'Not Found'
                     );
                 }
                 return ['CustomerId' => '12', 'CustomerInternalId' => 'internal-race'];

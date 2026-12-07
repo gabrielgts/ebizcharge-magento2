@@ -25,9 +25,9 @@ class ResponseValidator extends AbstractValidator
 
         $errors = [];
         if ($code === self::RESULT_DECLINED) {
-            $errors[] = __('Your card was declined: %1', (string) ($response['Error'] ?? 'declined'));
+            $errors[] = __('Card declined.');
         } else {
-            $errors[] = __('Payment processing error: %1', (string) ($response['Error'] ?? 'unknown error'));
+            $errors[] = __('Payment processing error.');
         }
         return $this->createResult(false, $errors);
     }

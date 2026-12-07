@@ -5,7 +5,9 @@ namespace Gtstudio\Ebizcharge\Test\Unit\Cron;
 use Gtstudio\Ebizcharge\Api\Data\SubscriptionChargeInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionChargeRepositoryInterface;
 use Gtstudio\Ebizcharge\Cron\ScheduleSubscriptions;
+use Gtstudio\Ebizcharge\Gateway\Config\Config;
 use Gtstudio\Ebizcharge\Logger\Logger;
+use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
 use Gtstudio\Ebizcharge\Model\ResourceModel\Subscription\CollectionFactory as SubscriptionCollectionFactory;
 use Gtstudio\Ebizcharge\Model\ResourceModel\SubscriptionCharge\Collection as ChargeCollection;
 use Gtstudio\Ebizcharge\Model\ResourceModel\SubscriptionCharge\CollectionFactory as ChargeCollectionFactory;
@@ -22,14 +24,13 @@ class ScheduleSubscriptionsTest extends TestCase
         $this->assertNull($this->nextAttempt([$open]));
     }
 
-    public function testTerminalAttemptsProduceNextImmutableAttemptNumber(): void
+    public function testSchedulerDoesNotCreateAnotherAttemptAfterDecline(): void
     {
         $failed = $this->charge(SubscriptionChargeInterface::STATUS_FAILED, 2);
-        $skipped = $this->charge(SubscriptionChargeInterface::STATUS_SKIPPED, 3);
         $open = $this->collection(0, []);
-        $cycle = $this->collection(2, [$failed, $skipped]);
+        $cycle = $this->collection(1, [$failed]);
 
-        $this->assertSame(4, $this->nextAttempt([$open, $cycle]));
+        $this->assertNull($this->nextAttempt([$open, $cycle]));
     }
 
     /** @param ChargeCollection[] $collections */
@@ -43,7 +44,9 @@ class ScheduleSubscriptionsTest extends TestCase
             $this->createMock(SubscriptionChargeFactory::class),
             $this->createMock(SubscriptionChargeRepositoryInterface::class),
             $this->createMock(CorrelationIdProvider::class),
-            $this->createMock(Logger::class)
+            $this->createMock(Logger::class),
+            $this->createMock(Config::class),
+            $this->createMock(TimezoneInterface::class)
         );
 
         $method = new \ReflectionMethod($scheduler, 'getNextAttempt');

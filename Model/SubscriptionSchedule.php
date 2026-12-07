@@ -74,6 +74,9 @@ class SubscriptionSchedule implements SubscriptionScheduleInterface
         $subscription->setCompletedCycles($subscription->getCompletedCycles() + 1);
         $subscription->setLastChargedAt(date('Y-m-d H:i:s'));
         $subscription->setFailureCount(0);
+        if ($subscription->getStatus() === SubscriptionInterface::STATUS_FAILING) {
+            $subscription->setStatus(SubscriptionInterface::STATUS_ACTIVE);
+        }
 
         $maxCycles = $subscription->getMaxCycles();
         if ($maxCycles !== null && $subscription->getCompletedCycles() >= $maxCycles) {

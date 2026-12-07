@@ -2,7 +2,6 @@
 
 namespace Gtstudio\Ebizcharge\Observer;
 
-use DateTimeImmutable;
 use Gtstudio\Ebizcharge\Api\Data\SubscriptionInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionRepositoryInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionScheduleInterface;
@@ -12,12 +11,26 @@ use Gtstudio\Ebizcharge\Model\SubscriptionItemFactory;
 use Gtstudio\Ebizcharge\Model\ResourceModel\SubscriptionItem as SubscriptionItemResource;
 use Gtstudio\Ebizcharge\Setup\Patch\Data\AddSubscriptionAttributesPatch;
 use Magento\Catalog\Api\ProductRepositoryInterface;
+use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\Event\ManagerInterface;
 use Magento\Framework\Event\Observer;
 use Magento\Framework\Event\ObserverInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\Data\OrderItemInterface;
+use Magento\Sales\Api\OrderPaymentRepositoryInterface;
+use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
 
-/** Creates subscriptions from eligible customer orders with Vault tokens. */
+/**
+ * On `checkout_submit_all_after`, after Magento has persisted the native Vault token, scan the
+ * order for items whose product has gtstudio_subscribable=1 and create one subscription per
+ * frequency.
+ *
+ * Requirements:
+ *  - The order's payment must have created a vault token (extension attribute) — without it, we
+ *    have nothing to bill on the next cycle. If missing, log and skip; the first charge already
+ *    happened (via the order itself), so the customer isn't charged twice.
+ *  - The customer must be logged in (guests can't subscribe).
+ */
 class CreateSubscriptionFromOrder implements ObserverInterface
 {
     public function __construct(
@@ -27,7 +40,11 @@ class CreateSubscriptionFromOrder implements ObserverInterface
         private readonly SubscriptionRepositoryInterface $subscriptionRepository,
         private readonly SubscriptionScheduleInterface $schedule,
         private readonly ProductRepositoryInterface $productRepository,
-        private readonly Logger $logger
+        private readonly Logger $logger,
+        private readonly ResourceConnection $resource,
+        private readonly TimezoneInterface $timezone,
+        private readonly ManagerInterface $events,
+        private readonly OrderPaymentRepositoryInterface $paymentRepository
     ) {
     }
 
@@ -40,8 +57,7 @@ class CreateSubscriptionFromOrder implements ObserverInterface
         }
 
         $payment = $order->getPayment();
-        if ($payment !== null && (bool) $payment->getAdditionalInformation('gtstudio_recurring_charge')) {
-            // Never create subscriptions from generated renewal orders.
+        if ($payment === null || !$payment->getAdditionalInformation('gtstudio_subscription_checkout')) {
             return;
         }
 
@@ -52,27 +68,59 @@ class CreateSubscriptionFromOrder implements ObserverInterface
 
         $itemsByFrequency = $this->groupItemsByFrequency($order);
         if ($itemsByFrequency === []) {
+            $this->markForReview($order, 'missing_items');
             return;
         }
 
         $tokenId = $this->extractVaultTokenId($order);
         if ($tokenId === null) {
-            if ($payment !== null) {
-                $payment->setAdditionalInformation('subscription_creation_status', 'missing_vault_token');
-            }
-            $this->logger->warning('subscription.creation_skipped', [
-                'order_id' => $order->getEntityId(),
-                'reason' => 'missing_vault_token',
-            ]);
+            $this->markForReview($order, 'missing_vault_token');
             return;
         }
 
-        foreach ($itemsByFrequency as $frequency => $items) {
-            $this->createSubscription($order, $customerId, $tokenId, (string) $frequency, $items);
+        $connection = $this->resource->getConnection();
+        $connection->beginTransaction();
+        try {
+            foreach ($itemsByFrequency as $frequency => $items) {
+                $this->createSubscription($order, $customerId, $tokenId, (string) $frequency, $items);
+            }
+            $connection->commit();
+        } catch (\Throwable $e) {
+            $connection->rollBack();
+            $this->markForReview($order, $e::class);
+            return;
+        }
+
+        try {
+            $this->events->dispatch('gtstudio_ebizcharge_subscription_created', ['order' => $order]);
+        } catch (\Throwable $e) {
+            $this->markForReview($order, $e::class);
         }
     }
 
-    /** Returns the order payment Vault token ID. */
+    private function markForReview(OrderInterface $order, string $reason): void
+    {
+        $this->logger->error('subscription.creation.needs_review', [
+            'order_id' => $order->getEntityId(),
+            'reason' => $reason,
+        ]);
+        try {
+            $payment = $order->getPayment();
+            if ($payment !== null) {
+                $payment->setAdditionalInformation('subscription_creation_status', 'needs_review');
+                $this->paymentRepository->save($payment);
+            }
+        } catch (\Throwable $e) {
+            $this->logger->error('subscription.creation.review_marker_failed', [
+                'order_id' => $order->getEntityId(),
+                'reason' => $e::class,
+            ]);
+        }
+    }
+
+    /**
+     * Pull the vault token id from the order's payment extension attributes.
+     */
     private function extractVaultTokenId(OrderInterface $order): ?int
     {
         $payment = $order->getPayment();
@@ -90,7 +138,9 @@ class CreateSubscriptionFromOrder implements ObserverInterface
         return (int) $token->getEntityId();
     }
 
-    /** @return array<string,OrderItemInterface[]> */
+    /**
+     * @return array<string, OrderItemInterface[]>
+     */
     private function groupItemsByFrequency(OrderInterface $order): array
     {
         $grouped = [];
@@ -99,7 +149,7 @@ class CreateSubscriptionFromOrder implements ObserverInterface
                 continue;
             }
             try {
-                $product = $this->productRepository->getById((int) $item->getProductId());
+                $product = $this->productRepository->getById((int) $item->getProductId(), false, (int) $order->getStoreId());
             } catch (\Throwable) {
                 continue;
             }
@@ -115,7 +165,9 @@ class CreateSubscriptionFromOrder implements ObserverInterface
         return $grouped;
     }
 
-    /** @param OrderItemInterface[] $items */
+    /**
+     * @param OrderItemInterface[] $items
+     */
     private function createSubscription(
         OrderInterface $order,
         int $customerId,
@@ -132,13 +184,23 @@ class CreateSubscriptionFromOrder implements ObserverInterface
             $totalAmount += max(0.0, (float) $item->getRowTotal() - (float) $item->getDiscountAmount());
         }
         if ($totalAmount <= 0) {
+            throw new \LogicException('The subscription has no paid items.');
+        }
+
+        $orderDate = new \DateTimeImmutable((string) $order->getCreatedAt(), new \DateTimeZone('UTC'));
+        $startDate = $this->timezone->scopeDate((int) $order->getStoreId(), $orderDate);
+        $nextBillDate = $this->schedule->computeNextBillDate($frequency, $startDate);
+        $originKey = sprintf('order:%d:%s', $order->getEntityId(), $frequency);
+        $connection = $this->resource->getConnection();
+        $table = $this->resource->getTableName('gtstudio_ebizcharge_subscription');
+        $existing = $connection->fetchOne($connection->select()->from($table, ['entity_id'])
+            ->where('source_order_id = ?', $order->getEntityId())->where('frequency = ?', $frequency)->limit(1));
+        if ($existing !== false) {
             return;
         }
 
-        $today = new DateTimeImmutable('today');
-        $nextBillDate = $this->schedule->computeNextBillDate($frequency, $today);
-
         $subscription = $this->subscriptionFactory->create();
+        $subscription->setData('origin_key', $originKey);
         $subscription->setCustomerId($customerId);
         $subscription->setVaultPaymentTokenId($tokenId);
         $subscription->setStatus(SubscriptionInterface::STATUS_ACTIVE);
@@ -147,11 +209,11 @@ class CreateSubscriptionFromOrder implements ObserverInterface
         $subscription->setCurrencyCode((string) $order->getOrderCurrencyCode());
         $subscription->setStoreId((int) $order->getStoreId());
         $subscription->setNextBillDate($nextBillDate->format('Y-m-d'));
-        $subscription->setStartDate($today->format('Y-m-d'));
+        $subscription->setStartDate($startDate->format('Y-m-d'));
         $subscription->setCompletedCycles(1);
         $subscription->setFailureCount(0);
         $subscription->setSourceOrderId((int) $order->getEntityId());
-        $subscription->setLastChargedAt(date('Y-m-d H:i:s'));
+        $subscription->setLastChargedAt($orderDate->format('Y-m-d H:i:s'));
         $subscription->setLabel($this->buildLabel($items, $frequency));
 
         $this->subscriptionRepository->save($subscription);
@@ -183,7 +245,9 @@ class CreateSubscriptionFromOrder implements ObserverInterface
         ]);
     }
 
-    /** @param OrderItemInterface[] $items */
+    /**
+     * @param OrderItemInterface[] $items
+     */
     private function buildLabel(array $items, string $frequency): string
     {
         $names = [];

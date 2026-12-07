@@ -38,6 +38,17 @@ class SubscriptionCharge extends AbstractModel implements SubscriptionChargeInte
         return $this->setData(self::SCHEDULED_FOR, $datetime);
     }
 
+    public function getAvailableAt(): ?string
+    {
+        $value = $this->getData(self::AVAILABLE_AT);
+        return $value === null ? null : (string) $value;
+    }
+
+    public function setAvailableAt(?string $datetime): self
+    {
+        return $this->setData(self::AVAILABLE_AT, $datetime);
+    }
+
     public function getAttemptedAt(): ?string
     {
         $value = $this->getData(self::ATTEMPTED_AT);

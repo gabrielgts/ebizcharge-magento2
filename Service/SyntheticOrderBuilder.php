@@ -10,17 +10,18 @@ use Magento\Catalog\Api\ProductRepositoryInterface;
 use Magento\Customer\Api\AddressRepositoryInterface;
 use Magento\Customer\Api\CustomerRepositoryInterface;
 use Magento\Framework\Exception\LocalizedException;
-use Magento\Quote\Api\CartManagementInterface;
 use Magento\Quote\Api\CartRepositoryInterface;
 use Magento\Quote\Model\Quote;
-use Magento\Quote\Model\Quote\Item as QuoteItem;
+use Magento\Quote\Model\QuoteFactory;
+use Magento\Quote\Model\QuoteManagement;use Magento\Quote\Model\Quote\Item as QuoteItem;
 use Magento\Sales\Api\OrderRepositoryInterface;
 
 /** Builds renewal orders through Magento's standard Vault payment flow. */
 class SyntheticOrderBuilder
 {
     public function __construct(
-        private readonly CartManagementInterface $cartManagement,
+        private readonly QuoteManagement $quoteManagement,
+        private readonly QuoteFactory $quoteFactory,
         private readonly CartRepositoryInterface $cartRepository,
         private readonly CustomerRepositoryInterface $customerRepository,
         private readonly AddressRepositoryInterface $addressRepository,
@@ -41,10 +42,12 @@ class SyntheticOrderBuilder
         $token = $this->tokenValidator->validate($subscription);
         $methodCode = 'gtstudio_ebizcharge_cc_vault';
 
-        $cartId = $this->cartManagement->createEmptyCartForCustomer($customer->getId());
-        /** @var Quote $quote */
-        $quote = $this->cartRepository->getActive($cartId);
+        $quote = $this->quoteFactory->create();
         $quote->setStoreId($subscription->getStoreId());
+        $quote->setCustomer($customer);
+        $quote->setCustomerIsGuest(false);
+        $quote->setIsActive(false);
+        $quote->setData('gtstudio_subscription_renewal', true);
         $quote->setCurrency();
         $quote->setQuoteCurrencyCode($subscription->getCurrencyCode());
 
@@ -62,9 +65,11 @@ class SyntheticOrderBuilder
         $quote->collectTotals();
         $this->cartRepository->save($quote);
 
-        $orderId = (int) $this->cartManagement->placeOrder($cartId);
-
-        return $orderId;
+        $order = $this->quoteManagement->submit($quote);
+        if ($order === null || !$order->getEntityId()) {
+            throw new LocalizedException(__('The renewal order could not be created.'));
+        }
+        return (int) $order->getEntityId();
     }
 
     private function addSubscriptionItems(Quote $quote, SubscriptionInterface $subscription): void
@@ -78,7 +83,11 @@ class SyntheticOrderBuilder
         }
 
         foreach ($items as $line) {
-            $product = $this->productRepository->getById((int) $line->getProductId());
+            $product = $this->productRepository->getById(
+                (int) $line->getProductId(),
+                false,
+                $subscription->getStoreId()
+            );
             $result = $quote->addProduct($product, (float) $line->getQty());
             if (!$result instanceof QuoteItem) {
                 throw new LocalizedException(__(

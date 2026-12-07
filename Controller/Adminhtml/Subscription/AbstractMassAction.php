@@ -6,13 +6,14 @@ use Gtstudio\Ebizcharge\Api\SubscriptionLifecycleInterface;
 use Gtstudio\Ebizcharge\Controller\Adminhtml\Subscription as SubscriptionAction;
 use Gtstudio\Ebizcharge\Model\ResourceModel\Subscription\CollectionFactory;
 use Magento\Backend\App\Action\Context;
+use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\App\ResponseInterface;
 use Magento\Framework\Controller\Result\Redirect;
 use Magento\Framework\Controller\ResultFactory;
 use Magento\Framework\Controller\ResultInterface;
 use Magento\Ui\Component\MassAction\Filter;
 
-abstract class AbstractMassAction extends SubscriptionAction
+abstract class AbstractMassAction extends SubscriptionAction implements HttpPostActionInterface
 {
     public const ADMIN_RESOURCE = self::ADMIN_RESOURCE_MANAGE;
 
@@ -61,7 +62,7 @@ abstract class AbstractMassAction extends SubscriptionAction
 
     protected function _isAllowed(): bool
     {
-        return $this->_authorization->isAllowed(self::ADMIN_RESOURCE);
+        return $this->_authorization->isAllowed(static::ADMIN_RESOURCE);
     }
 
     abstract protected function actOn(int $subscriptionId): void;

@@ -5,7 +5,12 @@ namespace Gtstudio\Ebizcharge\Gateway\Config;
 use Magento\Framework\Encryption\EncryptorInterface;
 use Magento\Payment\Gateway\Config\Config as PaymentConfig;
 
-/** Provides typed EBizCharge configuration access. */
+/**
+ * Typed accessor over scopeConfig for the gtstudio_ebizcharge payment method.
+ *
+ * Credentials are stored encrypted (system.xml -> backend_model="Magento\Config\Model\Config\Backend\Encrypted")
+ * and decrypted on read here.
+ */
 class Config extends PaymentConfig
 {
     public const METHOD_CODE = 'gtstudio_ebizcharge';
@@ -27,15 +32,25 @@ class Config extends PaymentConfig
     public const KEY_SOFTWARE_TAG = 'software_tag';
     public const KEY_SOAP_TIMEOUT = 'soap_timeout';
     public const KEY_SOAP_CONNECT_TIMEOUT = 'soap_connect_timeout';
+    public const KEY_SUBSCRIPTION_BILLING_ENABLED = 'subscription_billing_enabled';
     public const KEY_SUBSCRIPTION_FAILURE_THRESHOLD_FAILING = 'subscription_failure_threshold_failing';
     public const KEY_SUBSCRIPTION_FAILURE_THRESHOLD_CANCEL = 'subscription_failure_threshold_cancel';
 
     public const ENDPOINT_PRODUCTION = 'production';
     public const ENDPOINT_SANDBOX = 'sandbox';
 
-    public const URL_PRODUCTION = 'https://soap.ebizcharge.net/eBizService.svc?singleWsdl';
-    // Sandbox and production use the same endpoint; merchant credentials select the environment.
-    public const URL_SANDBOX = 'https://soap.ebizcharge.net/eBizService.svc?singleWsdl';
+    public const URL_PRODUCTION = 'https://soapapi1.ebizcharge.net/v2/wsdl/ebizsoap1.wsdl';
+    public const URL_SANDBOX = self::URL_PRODUCTION;
+    public const LEGACY_WSDL = 'https://soap.ebizcharge.net/eBizService.svc?singleWsdl';
+
+    public static function resolveServiceLocation(string $wsdl): string
+    {
+        return match ($wsdl) {
+            self::URL_PRODUCTION => 'https://soapapi1.ebizcharge.net/v2',
+            self::LEGACY_WSDL => 'https://soap.ebizcharge.net/eBizService.svc',
+            default => throw new \InvalidArgumentException('Unrecognized EBizCharge WSDL.'),
+        };
+    }
 
     public function __construct(
         \Magento\Framework\App\Config\ScopeConfigInterface $scopeConfig,
@@ -86,6 +101,7 @@ class Config extends PaymentConfig
     {
         $override = trim((string) $this->getValue(self::KEY_ENDPOINT_URL_OVERRIDE, $storeId));
         if ($override !== '') {
+            self::resolveServiceLocation($override);
             return $override;
         }
         return $this->isSandbox($storeId) ? self::URL_SANDBOX : self::URL_PRODUCTION;
@@ -127,17 +143,23 @@ class Config extends PaymentConfig
         return $value > 0 ? $value : 30;
     }
 
+    public function isSubscriptionBillingEnabled(?int $storeId = null): bool
+    {
+        return $this->isActive($storeId)
+            && (bool) $this->getValue(self::KEY_SUBSCRIPTION_BILLING_ENABLED, $storeId);
+    }
+
     public function getSubscriptionFailureThresholdFailing(?int $storeId = null): int
     {
         $value = (int) $this->getValue(self::KEY_SUBSCRIPTION_FAILURE_THRESHOLD_FAILING, $storeId);
-        return $value > 0 ? $value : 3;
+        return $value > 0 ? $value : 2;
     }
 
     public function getSubscriptionFailureThresholdCancel(?int $storeId = null): int
     {
         $failing = $this->getSubscriptionFailureThresholdFailing($storeId);
         $value = (int) $this->getValue(self::KEY_SUBSCRIPTION_FAILURE_THRESHOLD_CANCEL, $storeId);
-        return $value > $failing ? $value : max(5, $failing + 1);
+        return $value > $failing ? $value : max(3, $failing + 1);
     }
 
     private function decrypt(string $value): string

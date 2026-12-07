@@ -2,10 +2,14 @@
 
 namespace Gtstudio\Ebizcharge\Plugin\Vault;
 
+use Gtstudio\Ebizcharge\Api\Data\SubscriptionInterface;
+use Gtstudio\Ebizcharge\Api\SubscriptionRepositoryInterface;
 use Gtstudio\Ebizcharge\Gateway\Config\Config;
 use Gtstudio\Ebizcharge\Logger\Logger;
 use Gtstudio\Ebizcharge\Service\CardProfileDeleter;
 use Gtstudio\Ebizcharge\Service\CorrelationIdProvider;
+use Magento\Framework\Api\SearchCriteriaBuilder;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Vault\Api\Data\PaymentTokenInterface;
 use Magento\Vault\Api\PaymentTokenRepositoryInterface;
 
@@ -15,7 +19,9 @@ class DeleteStoredCardPlugin
     public function __construct(
         private readonly CardProfileDeleter $deleter,
         private readonly Logger $logger,
-        private readonly CorrelationIdProvider $correlationId
+        private readonly CorrelationIdProvider $correlationId,
+        private readonly SubscriptionRepositoryInterface $subscriptions,
+        private readonly SearchCriteriaBuilder $criteria
     ) {
     }
 
@@ -25,6 +31,18 @@ class DeleteStoredCardPlugin
     ): ?array {
         if ($paymentToken->getPaymentMethodCode() !== Config::METHOD_CODE) {
             return null;
+        }
+
+        $search = $this->criteria->addFilter(SubscriptionInterface::VAULT_PAYMENT_TOKEN_ID, (int) $paymentToken->getEntityId())
+            ->addFilter(SubscriptionInterface::STATUS, [
+                SubscriptionInterface::STATUS_ACTIVE,
+                SubscriptionInterface::STATUS_FAILING,
+                SubscriptionInterface::STATUS_PAUSED,
+            ], 'in')
+            ->setPageSize(1)
+            ->create();
+        if ($this->subscriptions->getList($search)->getTotalCount() > 0) {
+            throw new LocalizedException(__('Select a different payment method for your subscription before removing this card.'));
         }
 
         try {

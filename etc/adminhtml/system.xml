@@ -31,7 +31,7 @@
                     </field>
                     <field id="endpoint_url_override" translate="label comment" type="text" sortOrder="20" showInDefault="1" showInWebsite="1" showInStore="0">
                         <label>Endpoint URL Override</label>
-                        <comment>Optional. Leave blank to use the default for the selected mode.</comment>
+                        <comment>Leave blank to use EBizCharge SOAP v2. Only approved EBizCharge WSDLs are accepted.</comment>
                         <config_path>payment/gtstudio_ebizcharge/endpoint_url_override</config_path>
                     </field>
                     <field id="user_id" translate="label" type="obscure" sortOrder="30" showInDefault="1" showInWebsite="1" showInStore="0">
@@ -99,6 +99,13 @@
                 <group id="subscription" translate="label" sortOrder="48" showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>Subscriptions</label>
                     <comment>Recurring billing thresholds and customer notifications.</comment>
+                    <field id="subscription_billing_enabled" translate="label comment" type="select" sortOrder="5"
+                           showInDefault="1" showInWebsite="1" showInStore="0">
+                        <label>Enable Subscription Billing</label>
+                        <comment>Enable after reconciling existing schedules with EBizCharge.</comment>
+                        <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                        <config_path>payment/gtstudio_ebizcharge/subscription_billing_enabled</config_path>
+                    </field>
                     <field id="subscription_failure_threshold_failing" translate="label comment" type="text" sortOrder="10" showInDefault="1" showInWebsite="1" showInStore="0">
                         <label>Failures before "failing" status</label>
                         <comment>Subscription is marked "failing" after this many consecutive failed charges (still attempts retries).</comment>

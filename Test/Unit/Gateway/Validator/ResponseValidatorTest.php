@@ -51,7 +51,7 @@ class ResponseValidatorTest extends TestCase
             'Error' => 'Gateway timeout',
         ]]);
         $this->assertFalse($result->isValid());
-        $this->assertStringContainsString('Gateway timeout', (string) $result->getFailsDescription()[0]);
+        $this->assertStringContainsString('Payment processing error.', (string) $result->getFailsDescription()[0]);
     }
 
     public function testMissingResultCodeIsTreatedAsError(): void

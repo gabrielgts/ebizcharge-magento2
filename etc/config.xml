@@ -29,8 +29,9 @@
                 <can_use_checkout>1</can_use_checkout>
                 <is_gateway>1</is_gateway>
                 <currency>USD</currency>
-                <subscription_failure_threshold_failing>3</subscription_failure_threshold_failing>
-                <subscription_failure_threshold_cancel>5</subscription_failure_threshold_cancel>
+                <subscription_billing_enabled>0</subscription_billing_enabled>
+                <subscription_failure_threshold_failing>2</subscription_failure_threshold_failing>
+                <subscription_failure_threshold_cancel>3</subscription_failure_threshold_cancel>
                 <subscription_upcoming_charge_email_days>3</subscription_upcoming_charge_email_days>
                 <subscription_card_expiring_email_days>30,7,1</subscription_card_expiring_email_days>
             </gtstudio_ebizcharge>
@@ -67,7 +68,7 @@
             <gtstudio_ebizcharge_ach_vault>
                 <model>GtstudioEbizchargeAchVaultFacade</model>
                 <title>Saved Bank Accounts (EBizCharge)</title>
-                <active>1</active>
+                <active>0</active>
                 <can_capture>1</can_capture>
                 <can_capture_vault>1</can_capture_vault>
                 <can_refund>1</can_refund>

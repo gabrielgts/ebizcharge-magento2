@@ -2,10 +2,10 @@
 
 namespace Gtstudio\Ebizcharge\Gateway\Request;
 
+use Gtstudio\Ebizcharge\Service\SensitivePaymentData;
 use Magento\Payment\Gateway\Helper\SubjectReader;
 use Magento\Payment\Gateway\Request\BuilderInterface;
 
-/** Builds ACH data and removes raw values before persistence. */
 class AchDataBuilder implements BuilderInterface
 {
     public const KEY_ACCOUNT = 'ach_account';
@@ -15,25 +15,25 @@ class AchDataBuilder implements BuilderInterface
     public const TYPE_CHECKING = 'checking';
     public const TYPE_SAVINGS = 'savings';
 
+    public function __construct(private readonly SensitivePaymentData $sensitivePaymentData)
+    {
+    }
+
     public function build(array $buildSubject): array
     {
         $paymentDO = SubjectReader::readPayment($buildSubject);
         $payment = $paymentDO->getPayment();
 
         $info = $payment->getAdditionalInformation();
-        $account = trim((string) ($info[self::KEY_ACCOUNT] ?? ''));
-        $routing = trim((string) ($info[self::KEY_ROUTING] ?? ''));
+        [$account, $routing] = $this->sensitivePaymentData->consumeBankData(
+            (int) ($payment->getOrder()?->getQuoteId() ?? 0)
+        );
         $type = strtolower(trim((string) ($info[self::KEY_ACCOUNT_TYPE] ?? self::TYPE_CHECKING)));
 
         $payment->unsAdditionalInformation(self::KEY_ACCOUNT);
         $payment->unsAdditionalInformation(self::KEY_ROUTING);
-
         if ($account === '' && $routing === '') {
-            return ['tran' => []];
-        }
-
-        if ($type !== self::TYPE_CHECKING && $type !== self::TYPE_SAVINGS) {
-            $type = self::TYPE_CHECKING;
+            return [];
         }
 
         if ($account !== '') {
@@ -46,14 +46,18 @@ class AchDataBuilder implements BuilderInterface
             $payment->setAdditionalInformation(self::KEY_ACCOUNT_TYPE, $type);
         }
 
+        if ($type !== self::TYPE_CHECKING && $type !== self::TYPE_SAVINGS) {
+            $type = self::TYPE_CHECKING;
+        }
+
         return [
             'tran' => array_filter([
                 'CheckData' => array_filter([
                     'Account' => $account,
                     'Routing' => $routing,
                     'AccountType' => $type,
-                ], static fn ($value) => $value !== ''),
-            ], static fn ($value) => $value !== []),
+                ], static fn ($v) => $v !== ''),
+            ], static fn ($v) => $v !== []),
         ];
     }
 

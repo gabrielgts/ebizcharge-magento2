@@ -8,6 +8,7 @@ interface SubscriptionChargeInterface
     public const ENTITY_ID = 'entity_id';
     public const SUBSCRIPTION_ID = 'subscription_id';
     public const SCHEDULED_FOR = 'scheduled_for';
+    public const AVAILABLE_AT = 'available_at';
     public const ATTEMPTED_AT = 'attempted_at';
     public const STATUS = 'status';
     public const ATTEMPT_COUNT = 'attempt_count';
@@ -22,6 +23,7 @@ interface SubscriptionChargeInterface
     public const STATUS_PENDING = 'pending';
     public const STATUS_IN_PROGRESS = 'in_progress';
     public const STATUS_SUCCEEDED = 'succeeded';
+    public const STATUS_REVIEW = 'needs_review';
     public const STATUS_FAILED = 'failed';
     public const STATUS_SKIPPED = 'skipped';
 
@@ -33,6 +35,9 @@ interface SubscriptionChargeInterface
 
     public function getScheduledFor(): string;
     public function setScheduledFor(string $datetime): self;
+
+    public function getAvailableAt(): ?string;
+    public function setAvailableAt(?string $datetime): self;
 
     public function getAttemptedAt(): ?string;
     public function setAttemptedAt(?string $datetime): self;
