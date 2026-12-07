@@ -89,17 +89,6 @@
                     </confirm>
                 </settings>
             </action>
-            <action name="charge_now">
-                <settings>
-                    <type>charge_now</type>
-                    <label translate="true">Charge Now</label>
-                    <url path="gtstudio_ebizcharge/subscription/massChargeNow"/>
-                    <confirm>
-                        <message translate="true">Force an immediate charge for the selected subscriptions?</message>
-                        <title translate="true">Charge Now</title>
-                    </confirm>
-                </settings>
-            </action>
         </massaction>
     </listingToolbar>
 

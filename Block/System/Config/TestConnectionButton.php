@@ -32,7 +32,9 @@ class TestConnectionButton extends Field
         $this->addData([
             'button_label' => __('Test Connection'),
             'html_id' => $htmlId,
-            'ajax_url' => $this->getUrl('gtstudio_ebizcharge/system_config/testConnection'),
+            'ajax_url' => $this->getUrl('gtstudio_ebizcharge/system_config/testConnection', [
+                'website' => $this->getRequest()->getParam('website'),
+            ]),
             'user_id_field' => $prefix . 'user_id',
             'security_id_field' => $prefix . 'security_id',
             'password_field' => $prefix . 'password',

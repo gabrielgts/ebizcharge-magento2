@@ -29,11 +29,12 @@ class ConnectionProbe
         ?string $securityIdOverride = null,
         ?string $passwordOverride = null,
         ?string $endpointModeOverride = null,
-        ?string $endpointUrlOverride = null
+        ?string $endpointUrlOverride = null,
+        ?int $storeId = null
     ): array {
-        $userId = $userIdOverride !== null && $userIdOverride !== '' ? $userIdOverride : $this->config->getUserId();
-        $securityId = $securityIdOverride !== null && $securityIdOverride !== '' ? $securityIdOverride : $this->config->getSecurityId();
-        $password = $passwordOverride !== null && $passwordOverride !== '' ? $passwordOverride : $this->config->getPassword();
+        $userId = $userIdOverride !== null && $userIdOverride !== '' ? $userIdOverride : $this->config->getUserId($storeId);
+        $securityId = $securityIdOverride !== null && $securityIdOverride !== '' ? $securityIdOverride : $this->config->getSecurityId($storeId);
+        $password = $passwordOverride !== null && $passwordOverride !== '' ? $passwordOverride : $this->config->getPassword($storeId);
 
         if ($userId === '' || $securityId === '' || $password === '') {
             return [
@@ -43,16 +44,19 @@ class ConnectionProbe
             ];
         }
 
-        $endpoint = $this->resolveEndpoint($endpointModeOverride, $endpointUrlOverride);
         $start = microtime(true);
 
         try {
+            $endpoint = $this->resolveEndpoint($endpointModeOverride, $endpointUrlOverride, $storeId);
+            $location = Config::resolveServiceLocation($endpoint);
             $client = $this->clientFactory->create($endpoint, [
                 'soap_version' => SOAP_1_1,
+                'location' => $location,
                 'exceptions' => true,
                 'cache_wsdl' => WSDL_CACHE_BOTH,
-                'connection_timeout' => $this->config->getSoapConnectTimeout(),
+                'connection_timeout' => $this->config->getSoapConnectTimeout($storeId),
                 'stream_context' => stream_context_create([
+                    'http' => ['follow_location' => 0, 'timeout' => $this->config->getSoapReadTimeout($storeId)],
                     'ssl' => [
                         'verify_peer' => true,
                         'verify_peer_name' => true,
@@ -74,33 +78,21 @@ class ConnectionProbe
             ]]);
             $latency = (int) round((microtime(true) - $start) * 1000);
             return ['success' => true, 'latency_ms' => $latency, 'message' => 'Connected'];
-        } catch (\SoapFault $e) {
-            $latency = (int) round((microtime(true) - $start) * 1000);
-            $this->logger->info('probe.soap_fault', [
-                'fault_code' => $e->faultcode ?? null,
-                'message' => $e->getMessage(),
-                'latency_ms' => $latency,
-            ]);
-            return [
-                'success' => false,
-                'latency_ms' => $latency,
-                'message' => $e->getMessage(),
-            ];
         } catch (\Throwable $e) {
             $latency = (int) round((microtime(true) - $start) * 1000);
-            $this->logger->info('probe.exception', [
-                'message' => $e->getMessage(),
+            $this->logger->info('probe.failed', [
+                'reason' => $e::class,
                 'latency_ms' => $latency,
             ]);
             return [
                 'success' => false,
                 'latency_ms' => $latency,
-                'message' => $e->getMessage(),
+                'message' => 'Unable to verify EBizCharge connectivity.',
             ];
         }
     }
 
-    private function resolveEndpoint(?string $modeOverride, ?string $urlOverride): string
+    private function resolveEndpoint(?string $modeOverride, ?string $urlOverride, ?int $storeId): string
     {
         if ($urlOverride !== null && trim($urlOverride) !== '') {
             return trim($urlOverride);
@@ -111,6 +103,6 @@ class ConnectionProbe
         if ($modeOverride === Config::ENDPOINT_PRODUCTION) {
             return Config::URL_PRODUCTION;
         }
-        return $this->config->getEndpointUrl();
+        return $this->config->getEndpointUrl($storeId);
     }
 }

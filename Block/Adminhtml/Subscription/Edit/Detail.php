@@ -13,6 +13,8 @@ use Magento\Backend\Block\Template\Context;
 use Magento\Customer\Api\CustomerRepositoryInterface;
 use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\Api\SortOrderBuilder;
+use Magento\Framework\AuthorizationInterface;
+use Magento\Framework\Data\Form\FormKey;
 use Magento\Framework\Registry;
 use Magento\Sales\Api\OrderRepositoryInterface;
 
@@ -33,6 +35,8 @@ class Detail extends Template
         private readonly SortOrderBuilder $sortOrderBuilder,
         private readonly CustomerRepositoryInterface $customerRepository,
         private readonly OrderRepositoryInterface $orderRepository,
+        private readonly AuthorizationInterface $authorization,
+        private readonly FormKey $formKey,
         array $data = []
     ) {
         parent::__construct($context, $data);
@@ -134,6 +138,28 @@ class Detail extends Template
             'gtstudio_ebizcharge/subscription/' . $action,
             ['id' => $subscription->getEntityId()]
         );
+    }
+
+    public function getFormKey(): string
+    {
+        return $this->formKey->getFormKey();
+    }
+
+    public function getAllowedActions(string $status): array
+    {
+        $actions = [];
+        if ($this->authorization->isAllowed('Gtstudio_Ebizcharge::subscription_manage')) {
+            if (in_array($status, ['paused', 'failing'], true)) {
+                $actions['resume'] = __('Resume');
+            } else {
+                $actions['pause'] = __('Pause');
+            }
+            $actions['cancel'] = __('Cancel');
+        }
+        if ($status === 'active' && $this->authorization->isAllowed('Gtstudio_Ebizcharge::subscription_charge')) {
+            $actions['chargeNow'] = __('Charge Now');
+        }
+        return $actions;
     }
 
     public function getBackUrl(): string

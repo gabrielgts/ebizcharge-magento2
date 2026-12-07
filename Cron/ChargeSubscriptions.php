@@ -30,9 +30,9 @@ class ChargeSubscriptions
         /** @var ChargeCollection $collection */
         $collection = $this->chargeCollectionFactory->create();
         $collection->addFieldToFilter(SubscriptionChargeInterface::STATUS, SubscriptionChargeInterface::STATUS_PENDING)
-            ->addFieldToFilter(SubscriptionChargeInterface::SCHEDULED_FOR, ['lteq' => date('Y-m-d H:i:s')])
             ->setOrder(SubscriptionChargeInterface::SCHEDULED_FOR, 'ASC')
             ->setPageSize(self::BATCH_SIZE);
+        $collection->getSelect()->where('COALESCE(available_at, scheduled_for) <= ?', gmdate('Y-m-d H:i:s'));
 
         $succeeded = 0;
         $failed = 0;
@@ -47,7 +47,7 @@ class ChargeSubscriptions
                 $failed++;
                 $this->logger->error('subscription.charge.cron_exception', [
                     'charge_id' => $charge->getEntityId(),
-                    'message' => $e->getMessage(),
+                    'reason' => $e::class,
                 ]);
             }
         }

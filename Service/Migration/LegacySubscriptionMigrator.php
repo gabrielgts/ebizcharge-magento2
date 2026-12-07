@@ -4,278 +4,201 @@ namespace Gtstudio\Ebizcharge\Service\Migration;
 
 use Gtstudio\Ebizcharge\Api\Data\SubscriptionInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionRepositoryInterface;
-use Gtstudio\Ebizcharge\Api\SubscriptionScheduleInterface;
 use Gtstudio\Ebizcharge\Gateway\Config\Config;
-use Gtstudio\Ebizcharge\Logger\Logger;
+use Gtstudio\Ebizcharge\Model\ResourceModel\SubscriptionItem as SubscriptionItemResource;
 use Gtstudio\Ebizcharge\Model\SubscriptionFactory;
+use Gtstudio\Ebizcharge\Model\SubscriptionItemFactory;
+use Gtstudio\Ebizcharge\Service\RecurringVaultTokenValidator;
+use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\App\ResourceConnection;
-use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
+use Magento\Sales\Api\OrderRepositoryInterface;
 use Magento\Vault\Api\PaymentTokenManagementInterface;
 
-/**
- * Migrates rows from the legacy `ebizcharge_recurring_dates` and `ebizcharge_recurring_order`
- * tables into the new `gtstudio_ebizcharge_subscription` schema.
- *
- * Mapping:
- *   ebizcharge_recurring_dates.recurring_id    → grouping key
- *   ebizcharge_recurring_dates.recurring_date  → first row drives next_bill_date
- *   ebizcharge_recurring_order.rec_order_id    → links source order
- *   ebizcharge_recurring_order.created_date    → start_date / created_at
- *   ebizcharge_recurring_order.status          → maps to new status taxonomy
- *
- * Resolves vault token by looking up the customer's already-migrated tokens (Phase 3 vault
- * migration must run first). If no token is found, the legacy subscription is skipped — the
- * customer will be re-prompted at next charge attempt or on resume.
- *
- * Both dry-run (default) and execute modes are supported. Idempotent against re-runs via the
- * `(customer_id, source_order_id, frequency)` natural key check.
- */
 class LegacySubscriptionMigrator
 {
-    public const SKIP_NO_LEGACY_TABLE = 'no_legacy_table';
-    public const SKIP_DUPLICATE = 'duplicate';
-    public const SKIP_NO_VAULT_TOKEN = 'no_vault_token';
-    public const SKIP_INCOMPLETE_DATA = 'incomplete_data';
-
-    private const STATUS_MAP = [
-        'active' => SubscriptionInterface::STATUS_ACTIVE,
-        'paused' => SubscriptionInterface::STATUS_PAUSED,
-        'suspended' => SubscriptionInterface::STATUS_PAUSED,
-        'cancelled' => SubscriptionInterface::STATUS_CANCELLED,
-        'canceled' => SubscriptionInterface::STATUS_CANCELLED,
-        'completed' => SubscriptionInterface::STATUS_COMPLETED,
-        'expired' => SubscriptionInterface::STATUS_EXPIRED,
-    ];
-
     public function __construct(
         private readonly ResourceConnection $resource,
         private readonly SubscriptionFactory $subscriptionFactory,
         private readonly SubscriptionRepositoryInterface $subscriptionRepository,
-        private readonly SubscriptionScheduleInterface $schedule,
-        private readonly PaymentTokenManagementInterface $tokenManagement,
-        private readonly Logger $logger
+        private readonly SubscriptionItemFactory $itemFactory,
+        private readonly SubscriptionItemResource $itemResource,
+        private readonly OrderRepositoryInterface $orderRepository,
+        private readonly SearchCriteriaBuilder $criteria,
+        private readonly PaymentTokenManagementInterface $tokens,
+        private readonly RecurringVaultTokenValidator $tokenValidator,
+        private readonly TimezoneInterface $timezone,
+        private readonly Config $config
     ) {
     }
 
-    /**
-     * @return array{
-     *   processed:int,
-     *   migrated:int,
-     *   skipped:array<string,int>,
-     *   failed:int,
-     *   errors:array<int,string>
-     * }
-     */
     public function migrate(bool $dryRun = true): array
     {
-        $stats = [
-            'processed' => 0,
-            'migrated' => 0,
-            'skipped' => [
-                self::SKIP_NO_LEGACY_TABLE => 0,
-                self::SKIP_DUPLICATE => 0,
-                self::SKIP_NO_VAULT_TOKEN => 0,
-                self::SKIP_INCOMPLETE_DATA => 0,
-            ],
-            'failed' => 0,
-            'errors' => [],
-        ];
-
-        $rows = $this->fetchLegacyRows();
-        if ($rows === null) {
-            $stats['skipped'][self::SKIP_NO_LEGACY_TABLE]++;
-            return $stats;
+        $stats = ['processed' => 0, 'migrated' => 0, 'skipped' => ['duplicate' => 0], 'failed' => 0, 'errors' => []];
+        $connection = $this->resource->getConnection();
+        $legacyTable = $this->resource->getTableName('ebizcharge_recurring');
+        if (!$connection->isTableExists($legacyTable)) {
+            throw new LocalizedException(__('The legacy subscription table is missing.'));
         }
 
+        $rows = $connection->fetchAll($connection->select()->from($legacyTable)->where('rec_status = ?', 0));
         foreach ($rows as $row) {
             $stats['processed']++;
-            $sourceOrderId = isset($row['source_order_id']) ? (int) $row['source_order_id'] : null;
-            $customerId = (int) ($row['customer_id'] ?? 0);
-            $frequency = $this->normalizeFrequency((string) ($row['frequency'] ?? ''));
-            $nextBillDate = (string) ($row['next_bill_date'] ?? '');
-
-            if ($customerId === 0 || $frequency === null || $nextBillDate === '') {
-                $stats['skipped'][self::SKIP_INCOMPLETE_DATA]++;
-                continue;
-            }
-
-            if ($this->alreadyMigrated($customerId, $sourceOrderId, $frequency)) {
-                $stats['skipped'][self::SKIP_DUPLICATE]++;
-                continue;
-            }
-
-            $tokenId = $this->resolveDefaultVaultToken($customerId);
-            if ($tokenId === null) {
-                $stats['skipped'][self::SKIP_NO_VAULT_TOKEN]++;
-                continue;
-            }
-
-            if ($dryRun) {
-                $stats['migrated']++;
-                continue;
-            }
-
             try {
-                $this->createSubscription($row, $customerId, $tokenId, $frequency, $nextBillDate, $sourceOrderId);
-                $stats['migrated']++;
+                if ($this->migrateAgreement($row, $dryRun)) {
+                    $stats['migrated']++;
+                } else {
+                    $stats['skipped']['duplicate']++;
+                }
+            } catch (LocalizedException $e) {
+                $stats['failed']++;
+                $stats['errors'][] = sprintf('Legacy agreement %d: %s', (int) $row['rec_id'], $e->getMessage());
             } catch (\Throwable $e) {
                 $stats['failed']++;
-                $stats['errors'][] = sprintf(
-                    'Customer %d, source order %s: %s',
-                    $customerId,
-                    $sourceOrderId === null ? 'n/a' : (string) $sourceOrderId,
-                    $e->getMessage()
-                );
+                $stats['errors'][] = sprintf('Legacy agreement %d: %s', (int) $row['rec_id'], $e::class);
             }
         }
 
         return $stats;
     }
 
-    /**
-     * Reads from the two legacy tables. Tolerates either being absent.
-     *
-     * @return array<int,array<string,mixed>>|null
-     */
-    private function fetchLegacyRows(): ?array
+    private function migrateAgreement(array $row, bool $dryRun): bool
     {
         $connection = $this->resource->getConnection();
-        $datesTable = $this->resource->getTableName('ebizcharge_recurring_dates');
-        $ordersTable = $this->resource->getTableName('ebizcharge_recurring_order');
-
-        if (!$connection->isTableExists($datesTable) && !$connection->isTableExists($ordersTable)) {
-            return null;
+        $originKey = 'legacy:' . (int) $row['rec_id'];
+        $targetTable = $this->resource->getTableName('gtstudio_ebizcharge_subscription');
+        $existing = $connection->fetchOne($connection->select()->from($targetTable, ['entity_id'])
+            ->where('origin_key = ?', $originKey)->limit(1));
+        if ($existing !== false) {
+            return false;
         }
 
-        // Aggregate the legacy data — recurring_id groups dates; the latest active row per
-        // recurring_id is what we map. Field names follow the legacy module's schema, with
-        // fallbacks for variations seen in customizations.
-        $select = $connection->select()
-            ->from(['d' => $datesTable], [
-                'recurring_id' => 'd.recurring_id',
-                'next_bill_date' => 'MIN(d.recurring_date)',
-            ])
-            ->joinLeft(
-                ['o' => $ordersTable],
-                'o.recurring_id = d.recurring_id',
-                [
-                    'customer_id' => 'o.customer_id',
-                    'frequency' => 'o.frequency',
-                    'amount' => 'o.amount',
-                    'status' => 'o.status',
-                    'source_order_id' => 'o.rec_order_id',
-                    'created_date' => 'o.created_date',
-                ]
-            )
-            ->group('d.recurring_id');
+        $customerId = (int) $row['mage_cust_id'];
+        $frequency = $this->normalizeFrequency((string) $row['eb_rec_frequency']);
+        $nextBillDate = substr((string) $row['eb_rec_next'], 0, 10);
+        $startDate = substr((string) $row['eb_rec_start_date'], 0, 10);
+        if ($customerId <= 0 || $frequency === null || !$this->isCalendarDate($startDate)
+            || !$this->isCalendarDate($nextBillDate) || $nextBillDate <= $startDate
+        ) {
+            throw new LocalizedException(__('The agreement has missing customer or billing data.'));
+        }
 
+        $search = $this->criteria->addFilter('increment_id', (string) $row['mage_order_id'])
+            ->addFilter('customer_id', $customerId)->setPageSize(2)->create();
+        $orders = array_values($this->orderRepository->getList($search)->getItems());
+        if (count($orders) !== 1) {
+            throw new LocalizedException(__('The original Magento order could not be identified.'));
+        }
+        $order = $orders[0];
+        $storeId = (int) $order->getStoreId();
+        if ($storeId <= 0 || $nextBillDate <= $this->timezone->scopeDate($storeId)->format('Y-m-d')) {
+            throw new LocalizedException(__('The agreement needs a store and a reconciled next billing date.'));
+        }
+        if (!$dryRun && $this->config->isSubscriptionBillingEnabled($storeId)) {
+            throw new LocalizedException(__('Disable replacement billing before importing legacy agreements.'));
+        }
+
+        $items = array_values(array_filter(
+            $order->getItems() ?? [],
+            static fn ($item): bool => !$item->getParentItemId()
+                && (int) $item->getProductId() === (int) $row['mage_item_id']
+        ));
+        $quantity = (float) $row['qty_ordered'];
+        if (count($items) !== 1 || $quantity <= 0 || !is_numeric($row['amount'] ?? null)
+            || (float) $row['amount'] <= 0
+        ) {
+            throw new LocalizedException(__('The legacy renewal item or agreed subtotal could not be mapped.'));
+        }
+
+        $subscription = $this->subscriptionFactory->create();
+        $subscription->setData('origin_key', $originKey);
+        $subscription->setCustomerId($customerId);
+        $subscription->setStatus(SubscriptionInterface::STATUS_ACTIVE);
+        $subscription->setFrequency($frequency);
+        $subscription->setAmount((float) $row['amount']);
+        $subscription->setCurrencyCode((string) $order->getOrderCurrencyCode());
+        $subscription->setStoreId($storeId);
+        $subscription->setNextBillDate($nextBillDate);
+        $subscription->setStartDate($startDate);
+        $subscription->setCompletedCycles((int) $row['eb_rec_processed'] + 1);
+        $subscription->setSourceOrderId((int) $order->getEntityId());
+        $subscription->setLabel((string) $items[0]->getName());
+        $subscription->setEbizchargeRecurringId((string) $row['eb_rec_scheduled_payment_internal_id']);
+        if ((int) $row['rec_indefinitely'] !== 1) {
+            $endDate = substr((string) $row['eb_rec_end_date'], 0, 10);
+            if (!$this->isCalendarDate($endDate) || $endDate < $nextBillDate) {
+                throw new LocalizedException(__('The finite agreement has an invalid end date.'));
+            }
+            $subscription->setEndDate($endDate);
+        }
+
+        $legacyNumber = trim((string) $order->getPayment()?->getData('ebzc_cust_id'));
+        if ($legacyNumber === '' || $legacyNumber === '0') {
+            $tokenTable = $this->resource->getTableName('ebizcharge_token');
+            $numbers = $connection->fetchCol($connection->select()->distinct()
+                ->from($tokenTable, ['ebzc_cust_id'])->where('mage_cust_id = ?', $customerId));
+            if (count($numbers) === 1) {
+                $legacyNumber = trim((string) $numbers[0]);
+            }
+        }
+
+        $legacyMethod = trim((string) $row['eb_rec_method_id']);
+        if ($legacyNumber === '' || $legacyNumber === '0' || $legacyMethod === '') {
+            throw new LocalizedException(__('The authorized legacy payment profile could not be identified.'));
+        }
+        $gatewayToken = $legacyNumber . ':' . $legacyMethod;
+        $matching = [];
+        foreach ($this->tokens->getVisibleAvailableTokens($customerId) as $token) {
+            if ($token->getPaymentMethodCode() === Config::METHOD_CODE && $token->getGatewayToken() === $gatewayToken) {
+                $matching[] = (int) $token->getEntityId();
+            }
+        }
+        if (count($matching) !== 1) {
+            throw new LocalizedException(__('The exact legacy card is missing from Magento Vault or is ambiguous.'));
+        }
+        $this->tokenValidator->validate($subscription, $matching[0]);
+        $subscription->setVaultPaymentTokenId($matching[0]);
+        if ($dryRun) {
+            return true;
+        }
+
+        $connection->beginTransaction();
         try {
-            return $connection->fetchAll($select);
+            $this->subscriptionRepository->save($subscription);
+            $item = $this->itemFactory->create();
+            $item->setSubscriptionId((int) $subscription->getEntityId());
+            $item->setProductId((int) $items[0]->getProductId());
+            $item->setSku((string) $items[0]->getSku());
+            $item->setQty($quantity);
+            $item->setPrice((float) $row['amount'] / $quantity);
+            $this->itemResource->save($item);
+            $connection->commit();
         } catch (\Throwable $e) {
-            $this->logger->warning('subscription.legacy_migration.fetch_failed', [
-                'message' => $e->getMessage(),
-            ]);
-            return [];
+            $connection->rollBack();
+            throw $e;
         }
+        return true;
+    }
+
+    private function isCalendarDate(string $date): bool
+    {
+        $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        return $parsed !== false && $parsed->format('Y-m-d') === $date;
     }
 
     private function normalizeFrequency(string $raw): ?string
     {
-        $raw = strtolower(trim($raw));
-        $map = [
+        return match (strtolower(trim($raw))) {
             'daily' => SubscriptionInterface::FREQUENCY_DAILY,
             'weekly' => SubscriptionInterface::FREQUENCY_WEEKLY,
-            'biweekly' => SubscriptionInterface::FREQUENCY_BIWEEKLY,
             'bi-weekly' => SubscriptionInterface::FREQUENCY_BIWEEKLY,
             'monthly' => SubscriptionInterface::FREQUENCY_MONTHLY,
             'two-month' => SubscriptionInterface::FREQUENCY_BIMONTHLY,
-            'bimonthly' => SubscriptionInterface::FREQUENCY_BIMONTHLY,
-            'bi-monthly' => SubscriptionInterface::FREQUENCY_BIMONTHLY,
             'three-month' => SubscriptionInterface::FREQUENCY_QUARTERLY,
-            'quarterly' => SubscriptionInterface::FREQUENCY_QUARTERLY,
             'six-month' => SubscriptionInterface::FREQUENCY_BIANNUALLY,
-            'biannually' => SubscriptionInterface::FREQUENCY_BIANNUALLY,
-            'bi-annually' => SubscriptionInterface::FREQUENCY_BIANNUALLY,
             'annually' => SubscriptionInterface::FREQUENCY_ANNUALLY,
-            'yearly' => SubscriptionInterface::FREQUENCY_ANNUALLY,
-        ];
-        return $map[$raw] ?? null;
-    }
-
-    private function alreadyMigrated(int $customerId, ?int $sourceOrderId, string $frequency): bool
-    {
-        $connection = $this->resource->getConnection();
-        $table = $this->resource->getTableName('gtstudio_ebizcharge_subscription');
-        $select = $connection->select()
-            ->from($table, ['entity_id'])
-            ->where('customer_id = ?', $customerId)
-            ->where('frequency = ?', $frequency)
-            ->limit(1);
-        if ($sourceOrderId !== null) {
-            $select->where('source_order_id = ?', $sourceOrderId);
-        } else {
-            $select->where('source_order_id IS NULL');
-        }
-        return $connection->fetchOne($select) !== false;
-    }
-
-    /**
-     * Pick the customer's first visible-active vault token migrated by Phase 3, preferring the
-     * cards method over ACH (mirrors how the legacy module behaved).
-     */
-    private function resolveDefaultVaultToken(int $customerId): ?int
-    {
-        try {
-            $tokens = $this->tokenManagement->getVisibleAvailableTokens($customerId);
-        } catch (NoSuchEntityException) {
-            return null;
-        }
-        if ($tokens === null || $tokens === []) {
-            return null;
-        }
-        $cardToken = null;
-        $achToken = null;
-        foreach ($tokens as $token) {
-            $code = (string) $token->getPaymentMethodCode();
-            if ($code === Config::METHOD_CODE && $cardToken === null) {
-                $cardToken = $token;
-            } elseif ($code === Config::METHOD_CODE_ACH && $achToken === null) {
-                $achToken = $token;
-            }
-        }
-        $picked = $cardToken ?? $achToken ?? array_values($tokens)[0];
-        return (int) $picked->getEntityId();
-    }
-
-    private function createSubscription(
-        array $row,
-        int $customerId,
-        int $tokenId,
-        string $frequency,
-        string $nextBillDate,
-        ?int $sourceOrderId
-    ): void {
-        $status = self::STATUS_MAP[strtolower((string) ($row['status'] ?? 'active'))]
-            ?? SubscriptionInterface::STATUS_ACTIVE;
-
-        $subscription = $this->subscriptionFactory->create();
-        $subscription->setCustomerId($customerId);
-        $subscription->setVaultPaymentTokenId($tokenId);
-        $subscription->setStatus($status);
-        $subscription->setFrequency($frequency);
-        $subscription->setAmount((float) ($row['amount'] ?? 0));
-        $subscription->setCurrencyCode('USD');
-        $subscription->setStoreId(0);
-        $subscription->setNextBillDate($nextBillDate);
-        $subscription->setStartDate(substr((string) ($row['created_date'] ?? $nextBillDate), 0, 10));
-        $subscription->setCompletedCycles(0);
-        $subscription->setFailureCount(0);
-        if ($sourceOrderId !== null) {
-            $subscription->setSourceOrderId($sourceOrderId);
-        }
-        $subscription->setLabel('Migrated subscription');
-        $subscription->setEbizchargeRecurringId((string) ($row['recurring_id'] ?? ''));
-
-        $this->subscriptionRepository->save($subscription);
+            default => null,
+        };
     }
 }

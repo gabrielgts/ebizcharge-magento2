@@ -24,7 +24,7 @@ class MigrateLegacySubscriptions extends Command
     protected function configure(): void
     {
         $this->setName('gtstudio:ebizcharge:subscription:migrate-legacy');
-        $this->setDescription('Migrate legacy ebizcharge_recurring_dates / ebizcharge_recurring_order rows into Magento_Vault-backed subscriptions. Defaults to --dry-run.');
+        $this->setDescription('Migrate active ebizcharge_recurring agreements into Magento_Vault-backed subscriptions. Defaults to --dry-run.');
         $this->addOption('execute', null, InputOption::VALUE_NONE, 'Persist changes. Without this, runs read-only.');
         parent::configure();
     }

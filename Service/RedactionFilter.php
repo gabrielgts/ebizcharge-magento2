@@ -21,6 +21,10 @@ class RedactionFilter implements ProcessorInterface
     private const TRACK_PATTERN = '/%[Bb]\d{13,19}\^[^\^]+\^\d+\?/';
 
     private const REDACTION = '***REDACTED***';
+    private const SENSITIVE_KEYS = [
+        'account', 'achaccount', 'achrouting', 'cardcode', 'cardnumber', 'cccid', 'ccnumber',
+        'cvc', 'cvc2', 'cvv', 'cvv2', 'pan', 'password', 'routing', 'securityid', 'userid',
+    ];
 
     public function __invoke(LogRecord $record): LogRecord
     {
@@ -56,6 +60,11 @@ class RedactionFilter implements ProcessorInterface
     {
         $result = [];
         foreach ($data as $key => $value) {
+            $normalizedKey = preg_replace('/[^a-z0-9]/', '', strtolower((string) $key));
+            if (in_array($normalizedKey, self::SENSITIVE_KEYS, true)) {
+                $result[$key] = self::REDACTION;
+                continue;
+            }
             if (is_array($value)) {
                 $result[$key] = $this->redactArray($value);
                 continue;

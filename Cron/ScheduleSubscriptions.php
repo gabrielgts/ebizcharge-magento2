@@ -5,7 +5,9 @@ namespace Gtstudio\Ebizcharge\Cron;
 use Gtstudio\Ebizcharge\Api\Data\SubscriptionChargeInterface;
 use Gtstudio\Ebizcharge\Api\Data\SubscriptionInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionChargeRepositoryInterface;
+use Gtstudio\Ebizcharge\Gateway\Config\Config;
 use Gtstudio\Ebizcharge\Logger\Logger;
+use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
 use Gtstudio\Ebizcharge\Model\ResourceModel\Subscription\Collection as SubscriptionCollection;
 use Gtstudio\Ebizcharge\Model\ResourceModel\Subscription\CollectionFactory as SubscriptionCollectionFactory;
 use Gtstudio\Ebizcharge\Model\ResourceModel\SubscriptionCharge\Collection as ChargeCollection;
@@ -28,7 +30,9 @@ class ScheduleSubscriptions
         private readonly SubscriptionChargeFactory $chargeFactory,
         private readonly SubscriptionChargeRepositoryInterface $chargeRepository,
         private readonly CorrelationIdProvider $correlationId,
-        private readonly Logger $logger
+        private readonly Logger $logger,
+        private readonly Config $config,
+        private readonly TimezoneInterface $timezone
     ) {
     }
 
@@ -40,11 +44,17 @@ class ScheduleSubscriptions
                 SubscriptionInterface::STATUS_ACTIVE,
                 SubscriptionInterface::STATUS_FAILING,
             ]])
-            ->addFieldToFilter(SubscriptionInterface::NEXT_BILL_DATE, ['lteq' => date('Y-m-d')]);
+            ->addFieldToFilter(SubscriptionInterface::NEXT_BILL_DATE, ['lteq' => gmdate('Y-m-d', time() + 86400)]);
 
         $scheduled = 0;
         foreach ($collection as $subscription) {
             try {
+                $storeId = $subscription->getStoreId();
+                if (!$this->config->isSubscriptionBillingEnabled($storeId)
+                    || $subscription->getNextBillDate() > $this->timezone->scopeDate($storeId)->format('Y-m-d')
+                ) {
+                    continue;
+                }
                 $subscriptionId = (int) $subscription->getEntityId();
                 $scheduledFor = $subscription->getNextBillDate() . ' 00:00:00';
                 $attempt = $this->getNextAttempt($subscriptionId, $scheduledFor);
@@ -54,6 +64,7 @@ class ScheduleSubscriptions
                 $charge = $this->chargeFactory->create();
                 $charge->setSubscriptionId($subscriptionId);
                 $charge->setScheduledFor($scheduledFor);
+                $charge->setAvailableAt(gmdate('Y-m-d H:i:s'));
                 $charge->setStatus(SubscriptionChargeInterface::STATUS_PENDING);
                 $charge->setAttemptCount($attempt);
                 $this->correlationId->reset();
@@ -64,7 +75,7 @@ class ScheduleSubscriptions
                 // Most likely the unique index — already scheduled. Safe to skip.
                 $this->logger->info('subscription.schedule.skip', [
                     'subscription_id' => $subscription->getEntityId(),
-                    'reason' => $e->getMessage(),
+                    'reason' => $e::class,
                 ]);
             }
         }
@@ -87,6 +98,7 @@ class ScheduleSubscriptions
             ->addFieldToFilter(SubscriptionChargeInterface::STATUS, ['in' => [
                 SubscriptionChargeInterface::STATUS_PENDING,
                 SubscriptionChargeInterface::STATUS_IN_PROGRESS,
+                SubscriptionChargeInterface::STATUS_REVIEW,
             ]])
             ->setPageSize(1);
         if ($openCharges->getSize() > 0) {
@@ -99,13 +111,17 @@ class ScheduleSubscriptions
             ->addFieldToFilter(SubscriptionChargeInterface::SCHEDULED_FOR, $scheduledFor);
 
         $maxAttempt = 0;
+        $lastStatus = SubscriptionChargeInterface::STATUS_SKIPPED;
         foreach ($cycleCharges as $charge) {
             if ($charge->getStatus() === SubscriptionChargeInterface::STATUS_SUCCEEDED) {
                 return null;
             }
-            $maxAttempt = max($maxAttempt, $charge->getAttemptCount());
+            if ($charge->getAttemptCount() > $maxAttempt) {
+                $maxAttempt = $charge->getAttemptCount();
+                $lastStatus = $charge->getStatus();
+            }
         }
 
-        return $maxAttempt + 1;
+        return $lastStatus === SubscriptionChargeInterface::STATUS_SKIPPED ? $maxAttempt + 1 : null;
     }
 }

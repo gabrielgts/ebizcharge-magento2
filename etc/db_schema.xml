@@ -53,6 +53,7 @@
         <column xsi:type="int" name="failure_count" unsigned="true" nullable="false" default="0" comment="Consecutive failures; resets on success"/>
         <column xsi:type="varchar" name="label" length="255" nullable="true"/>
         <column xsi:type="int" name="source_order_id" unsigned="true" nullable="true"/>
+        <column xsi:type="varchar" name="origin_key" length="96" nullable="true" comment="Unique checkout or legacy agreement key"/>
         <column xsi:type="varchar" name="ebizcharge_recurring_id" length="64" nullable="true" comment="Optional, only if mirrored to gateway portal"/>
         <column xsi:type="timestamp" name="created_at" nullable="false" default="CURRENT_TIMESTAMP"/>
         <column xsi:type="timestamp" name="updated_at" nullable="false" default="CURRENT_TIMESTAMP" on_update="true"/>
@@ -68,6 +69,9 @@
         <constraint xsi:type="foreign" referenceId="GTSTUDIO_EBIZCHARGE_SUB_SOURCE_ORDER_ID"
                     table="gtstudio_ebizcharge_subscription" column="source_order_id"
                     referenceTable="sales_order" referenceColumn="entity_id" onDelete="SET NULL"/>
+        <constraint xsi:type="unique" referenceId="GTSTUDIO_EBIZCHARGE_SUB_ORIGIN_KEY">
+            <column name="origin_key"/>
+        </constraint>
         <index referenceId="GTSTUDIO_EBIZCHARGE_SUB_STATUS_NEXT_BILL" indexType="btree">
             <column name="status"/>
             <column name="next_bill_date"/>
@@ -123,8 +127,9 @@
         <column xsi:type="int" name="entity_id" unsigned="true" nullable="false" identity="true"/>
         <column xsi:type="int" name="subscription_id" unsigned="true" nullable="false"/>
         <column xsi:type="datetime" name="scheduled_for" nullable="false"/>
+        <column xsi:type="datetime" name="available_at" nullable="true" comment="UTC time when this attempt may run"/>
         <column xsi:type="datetime" name="attempted_at" nullable="true"/>
-        <column xsi:type="varchar" name="status" length="16" nullable="false" default="pending" comment="pending|in_progress|succeeded|failed|skipped"/>
+        <column xsi:type="varchar" name="status" length="16" nullable="false" default="pending" comment="pending|in_progress|needs_review|succeeded|failed|skipped"/>
         <column xsi:type="int" name="attempt_count" unsigned="true" nullable="false" default="0"/>
         <column xsi:type="int" name="magento_order_id" unsigned="true" nullable="true"/>
         <column xsi:type="varchar" name="gateway_ref_num" length="32" nullable="true"/>

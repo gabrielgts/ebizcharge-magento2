@@ -93,11 +93,23 @@ class VaultingClientTest extends TestCase
         $this->assertSame(['ResultCode' => 'A'], $result);
     }
 
-    private function transfer(bool $withMetadata): TransferInterface
+    public function testSubscriptionProvisioningFailurePreventsAuthorization(): void
+    {
+        $transaction = $this->createMock(SoapClient::class);
+        $transaction->expects($this->never())->method('placeRequest');
+        $provisioner = $this->createMock(CardProfileProvisioner::class);
+        $provisioner->expects($this->once())->method('provision')->willThrowException(new \RuntimeException());
+
+        $this->expectException(\Magento\Payment\Gateway\Http\ClientException::class);
+        (new VaultingClient($transaction, $provisioner, $this->createMock(Logger::class), $this->correlationId()))
+            ->placeRequest($this->transfer(true, true));
+    }
+
+    private function transfer(bool $withMetadata, bool $required = false): TransferInterface
     {
         $body = ['securityToken' => [], 'tran' => ['CreditCardData' => []]];
         if ($withMetadata) {
-            $body['__vault_profile'] = ['customer' => [], 'payment_method' => []];
+            $body['__vault_profile'] = ['customer' => [], 'payment_method' => [], 'required' => $required];
         }
         $transfer = $this->createMock(TransferInterface::class);
         $transfer->method('getBody')->willReturn($body);

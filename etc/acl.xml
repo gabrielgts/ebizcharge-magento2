@@ -21,8 +21,11 @@
                                   title="View Subscriptions"
                                   sortOrder="10"/>
                         <resource id="Gtstudio_Ebizcharge::subscription_manage"
-                                  title="Manage Subscriptions (pause/resume/cancel/charge)"
+                                  title="Manage Subscriptions (pause, resume, cancel)"
                                   sortOrder="20"/>
+                        <resource id="Gtstudio_Ebizcharge::subscription_charge"
+                                  title="Charge Subscriptions"
+                                  sortOrder="30"/>
                     </resource>
                     <resource id="Gtstudio_Ebizcharge::debug_trace_view"
                               title="EBizCharge Debug Traces"

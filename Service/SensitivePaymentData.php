@@ -13,6 +13,7 @@ final class SensitivePaymentData
 {
     /** @var array<int,array{cc_number:string,cc_cid:string}> */
     private array $cardData = [];
+    private array $bankData = [];
 
     public function storeCardData(int $quoteId, string $pan, string $cvv): void
     {
@@ -24,6 +25,21 @@ final class SensitivePaymentData
             'cc_number' => $pan,
             'cc_cid' => $cvv,
         ];
+    }
+
+    public function storeBankData(int $quoteId, string $account, string $routing): void
+    {
+        if ($quoteId > 0) {
+            $this->bankData[$quoteId] = [$account, $routing];
+        }
+    }
+
+    /** @return array{string,string} */
+    public function consumeBankData(int $quoteId): array
+    {
+        $data = $this->bankData[$quoteId] ?? ['', ''];
+        unset($this->bankData[$quoteId]);
+        return $data;
     }
 
     /** @return array{cc_number:string,cc_cid:string} */

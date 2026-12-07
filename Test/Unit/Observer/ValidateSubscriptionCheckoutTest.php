@@ -43,7 +43,9 @@ class ValidateSubscriptionCheckoutTest extends TestCase
 
     private function validator(): ValidateSubscriptionCheckout
     {
-        return new ValidateSubscriptionCheckout($this->createMock(ProductRepositoryInterface::class));
+        $config = $this->createMock(Config::class);
+        $config->method('isSubscriptionBillingEnabled')->willReturn(true);
+        return new ValidateSubscriptionCheckout($this->createMock(ProductRepositoryInterface::class), $config);
     }
 
     private function quote(bool $saveCard, bool $renewal = false): Quote
@@ -82,11 +84,12 @@ class ValidateSubscriptionCheckoutTest extends TestCase
 
         $quote = $this->getMockBuilder(Quote::class)
             ->disableOriginalConstructor()
-            ->onlyMethods(['getPayment', 'getAllVisibleItems'])
+            ->onlyMethods(['getPayment', 'getAllVisibleItems', 'getStoreId'])
             ->addMethods(['getCustomerId'])
             ->getMock();
         $quote->method('getPayment')->willReturn($payment);
         $quote->method('getCustomerId')->willReturn(123);
+        $quote->method('getStoreId')->willReturn(1);
         if ($renewal) {
             $quote->expects($this->never())->method('getAllVisibleItems');
         } else {

@@ -43,6 +43,7 @@ class RedactionFilterTest extends TestCase
         $out = ($this->filter)($record);
         $this->assertStringNotContainsString('123', $out->message);
         $this->assertStringContainsString('***REDACTED***', $out->message);
+        $this->assertSame('***REDACTED***', $out->context['cvv2']);
     }
 
     public function testRedactsCardCodeKeyValue(): void

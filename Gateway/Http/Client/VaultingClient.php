@@ -5,6 +5,7 @@ namespace Gtstudio\Ebizcharge\Gateway\Http\Client;
 use Gtstudio\Ebizcharge\Logger\Logger;
 use Gtstudio\Ebizcharge\Service\CardProfileProvisioner;
 use Gtstudio\Ebizcharge\Service\CorrelationIdProvider;
+use Magento\Payment\Gateway\Http\ClientException;
 use Magento\Payment\Gateway\Http\ClientInterface;
 use Magento\Payment\Gateway\Http\TransferInterface;
 
@@ -23,26 +24,40 @@ class VaultingClient implements ClientInterface
     {
         $request = $transfer->getBody();
         $metadata = $request['__vault_profile'] ?? null;
-        $response = $this->transactionClient->placeRequest($transfer);
+        $required = is_array($metadata) && !empty($metadata['required']);
+        $identifiers = null;
+        if ($required) {
+            try {
+                $identifiers = $this->profileProvisioner->provision($request, $metadata, $transfer->getHeaders());
+            } catch (\Throwable $e) {
+                $this->logProvisioningFailure($e);
+                throw new ClientException(__('The card could not be saved. Select another card for your subscription.'));
+            }
+        }
 
+        $response = $this->transactionClient->placeRequest($transfer);
         if (!is_array($metadata) || (string) ($response['ResultCode'] ?? '') !== 'A') {
             return $response;
         }
 
         try {
-            $identifiers = $this->profileProvisioner->provision($request, $metadata, $transfer->getHeaders());
+            $identifiers ??= $this->profileProvisioner->provision($request, $metadata, $transfer->getHeaders());
             $response['CustNum'] = $identifiers['cust_num'];
             $response['PaymentMethodID'] = $identifiers['method_id'];
             $response['VaultSaveStatus'] = 'saved';
         } catch (\Throwable $e) {
-            // Vault saving is optional. The already-approved payment remains authoritative.
             $response['VaultSaveStatus'] = 'failed';
-            $this->logger->warning('vault.profile_provision_failed', [
-                'correlation_id' => $this->correlationId->get(),
-                'reason' => $e::class,
-            ]);
+            $this->logProvisioningFailure($e);
         }
 
         return $response;
+    }
+
+    private function logProvisioningFailure(\Throwable $error): void
+    {
+        $this->logger->warning('vault.profile_provision_failed', [
+            'correlation_id' => $this->correlationId->get(),
+            'reason' => $error::class,
+        ]);
     }
 }

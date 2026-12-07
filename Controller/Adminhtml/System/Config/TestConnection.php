@@ -10,6 +10,7 @@ use Magento\Framework\App\ResponseInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Controller\ResultInterface;
+use Magento\Store\Model\StoreManagerInterface;
 
 /**
  * Admin AJAX endpoint behind the "Test Connection" button.
@@ -25,7 +26,8 @@ class TestConnection extends Action implements HttpPostActionInterface
     public function __construct(
         Context $context,
         private readonly JsonFactory $jsonFactory,
-        private readonly ConnectionProbe $probe
+        private readonly ConnectionProbe $probe,
+        private readonly StoreManagerInterface $storeManager
     ) {
         parent::__construct($context);
     }
@@ -42,12 +44,27 @@ class TestConnection extends Action implements HttpPostActionInterface
         $endpointMode = (string) $request->getParam('endpoint_mode', '');
         $endpointOverride = (string) $request->getParam('endpoint_url_override', '');
 
+        $website = (string) $request->getParam('website', '');
+        $storeId = null;
+        if ($website !== '') {
+            try {
+                $store = $this->storeManager->getWebsite($website)->getDefaultStore();
+                if (!$store) {
+                    return $result->setData(['success' => false, 'message' => 'Invalid website.']);
+                }
+                $storeId = (int) $store->getId();
+            } catch (\Magento\Framework\Exception\NoSuchEntityException) {
+                return $result->setData(['success' => false, 'message' => 'Invalid website.']);
+            }
+        }
+
         $outcome = $this->probe->probe(
             userIdOverride: $userId,
             securityIdOverride: $securityId,
             passwordOverride: $password,
             endpointModeOverride: $endpointMode !== '' ? $endpointMode : null,
-            endpointUrlOverride: $endpointOverride !== '' ? $endpointOverride : null
+            endpointUrlOverride: $endpointOverride !== '' ? $endpointOverride : null,
+            storeId: $storeId
         );
 
         return $result->setData($outcome);

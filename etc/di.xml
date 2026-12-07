@@ -608,6 +608,7 @@
             <argument name="commands" xsi:type="array">
                 <item name="gtstudio_ebizcharge_vault_migrate"
                       xsi:type="object">Gtstudio\Ebizcharge\Console\Command\MigrateLegacyTokens</item>
+                <item name="gtstudio_ebizcharge_reconcile_renewal" xsi:type="object">Gtstudio\Ebizcharge\Console\Command\ReconcileRenewal</item>
                 <item name="gtstudio_ebizcharge_subscription_migrate_legacy"
                       xsi:type="object">Gtstudio\Ebizcharge\Console\Command\MigrateLegacySubscriptions</item>
                 <item name="gtstudio_ebizcharge_probe"

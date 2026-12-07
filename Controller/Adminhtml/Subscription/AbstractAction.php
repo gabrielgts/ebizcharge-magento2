@@ -5,6 +5,7 @@ namespace Gtstudio\Ebizcharge\Controller\Adminhtml\Subscription;
 use Gtstudio\Ebizcharge\Api\SubscriptionLifecycleInterface;
 use Gtstudio\Ebizcharge\Controller\Adminhtml\Subscription as SubscriptionAction;
 use Magento\Backend\App\Action\Context;
+use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\App\ResponseInterface;
 use Magento\Framework\Controller\Result\Redirect;
 use Magento\Framework\Controller\ResultFactory;
@@ -17,7 +18,7 @@ use Magento\Framework\Exception\LocalizedException;
  * Subclasses define {@see doAction()}. The abstract handles param parsing, ACL, error/success
  * messages, and redirect home.
  */
-abstract class AbstractAction extends SubscriptionAction
+abstract class AbstractAction extends SubscriptionAction implements HttpPostActionInterface
 {
     public const ADMIN_RESOURCE = self::ADMIN_RESOURCE_MANAGE;
 
@@ -49,7 +50,7 @@ abstract class AbstractAction extends SubscriptionAction
 
     protected function _isAllowed(): bool
     {
-        return $this->_authorization->isAllowed(self::ADMIN_RESOURCE);
+        return $this->_authorization->isAllowed(static::ADMIN_RESOURCE);
     }
 
     abstract protected function doAction(int $subscriptionId): void;

@@ -3,7 +3,10 @@
 namespace Gtstudio\Ebizcharge\Test\Unit\Gateway\Request;
 
 use Gtstudio\Ebizcharge\Gateway\Request\AchDataBuilder;
+use Gtstudio\Ebizcharge\Service\SensitivePaymentData;
 use Magento\Payment\Gateway\Data\PaymentDataObjectInterface;
+use Magento\Sales\Model\Order;
+use Magento\Sales\Model\Order\Payment;
 use Magento\Sales\Api\Data\OrderPaymentInterface;
 use PHPUnit\Framework\TestCase;
 
@@ -19,10 +22,12 @@ use PHPUnit\Framework\TestCase;
 class AchDataBuilderTest extends TestCase
 {
     private AchDataBuilder $builder;
+    private SensitivePaymentData $data;
 
     protected function setUp(): void
     {
-        $this->builder = new AchDataBuilder();
+        $this->data = new SensitivePaymentData();
+        $this->builder = new AchDataBuilder($this->data);
     }
 
     public function testEmitsCheckDataAndScrubsRawValuesOffPayment(): void
@@ -33,10 +38,7 @@ class AchDataBuilderTest extends TestCase
             'ach_type' => 'checking',
         ]);
 
-        $payment->expects($this->once())->method('unsAdditionalInformation')->with('ach_account');
-        $payment->expects($this->exactly(1))
-            ->method('unsAdditionalInformation')
-            ->willReturnSelf();
+        $payment->expects($this->exactly(2))->method('unsAdditionalInformation')->willReturnSelf();
 
         $additionalSet = [];
         $payment->method('setAdditionalInformation')->willReturnCallback(
@@ -97,11 +99,19 @@ class AchDataBuilderTest extends TestCase
 
     private function makePayment(array $additionalInformation): OrderPaymentInterface
     {
-        $payment = $this->createMock(OrderPaymentInterface::class);
+        $this->data->storeBankData(
+            5,
+            (string) ($additionalInformation['ach_account'] ?? ''),
+            (string) ($additionalInformation['ach_routing'] ?? '')
+        );
+        unset($additionalInformation['ach_account'], $additionalInformation['ach_routing']);
+        $payment = $this->createMock(Payment::class);
+        $order = $this->createMock(Order::class);
+        $order->method('getQuoteId')->willReturn(5);
+        $payment->method('getOrder')->willReturn($order);
         $payment->method('getAdditionalInformation')->willReturnCallback(
             fn ($key = null) => $key === null ? $additionalInformation : ($additionalInformation[$key] ?? null)
         );
-        $payment->method('unsAdditionalInformation')->willReturnSelf();
         return $payment;
     }
 

@@ -7,10 +7,12 @@ use Gtstudio\Ebizcharge\Api\Data\SubscriptionInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionChargeRepositoryInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionLifecycleInterface;
 use Gtstudio\Ebizcharge\Api\SubscriptionRepositoryInterface;
+use Gtstudio\Ebizcharge\Gateway\Config\Config;
 use Gtstudio\Ebizcharge\Logger\Logger;
 use Gtstudio\Ebizcharge\Service\CorrelationIdProvider;
 use Gtstudio\Ebizcharge\Service\RecurringVaultTokenValidator;
 use Magento\Framework\Api\SearchCriteriaBuilder;
+use Magento\Framework\Event\ManagerInterface;
 use Magento\Framework\Exception\LocalizedException;
 
 class SubscriptionLifecycle implements SubscriptionLifecycleInterface
@@ -22,7 +24,9 @@ class SubscriptionLifecycle implements SubscriptionLifecycleInterface
         private readonly SearchCriteriaBuilder $searchCriteriaBuilder,
         private readonly RecurringVaultTokenValidator $tokenValidator,
         private readonly CorrelationIdProvider $correlationId,
-        private readonly Logger $logger
+        private readonly Logger $logger,
+        private readonly Config $config,
+        private readonly ManagerInterface $events
     ) {
     }
 
@@ -85,6 +89,17 @@ class SubscriptionLifecycle implements SubscriptionLifecycleInterface
 
         $this->skipPendingCharges($subscriptionId);
 
+        try {
+            $this->events->dispatch('gtstudio_ebizcharge_subscription_cancelled', [
+                'subscription' => $subscription,
+                'reason' => $reason,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logger->error('subscription.cancelled.membership_update_failed', [
+                'subscription_id' => $subscriptionId,
+                'reason' => $e::class,
+            ]);
+        }
         $this->logger->info('subscription.cancelled', [
             'subscription_id' => $subscriptionId,
             'reason' => $reason,
@@ -110,8 +125,10 @@ class SubscriptionLifecycle implements SubscriptionLifecycleInterface
     {
         $subscription = $this->subscriptionRepository->getById($subscriptionId);
 
-        if ($subscription->getStatus() !== SubscriptionInterface::STATUS_ACTIVE) {
-            throw new LocalizedException(__('Only an active subscription can be charged now.'));
+        if (!$this->config->isSubscriptionBillingEnabled($subscription->getStoreId())
+            || $subscription->getStatus() !== SubscriptionInterface::STATUS_ACTIVE
+        ) {
+            throw new LocalizedException(__('Billing must be enabled for this active subscription.'));
         }
         if ($this->hasOpenCharge($subscriptionId)) {
             throw new LocalizedException(__('A charge is already queued for this subscription.'));
@@ -120,7 +137,8 @@ class SubscriptionLifecycle implements SubscriptionLifecycleInterface
 
         $charge = $this->chargeFactory->create();
         $charge->setSubscriptionId($subscriptionId);
-        $charge->setScheduledFor(date('Y-m-d H:i:s'));
+        $charge->setScheduledFor($subscription->getNextBillDate() . ' 00:00:00');
+        $charge->setAvailableAt(gmdate('Y-m-d H:i:s'));
         $charge->setStatus(SubscriptionChargeInterface::STATUS_PENDING);
         $charge->setAttemptCount(1);
         $charge->setCorrelationId($this->correlationId->get());
@@ -139,6 +157,7 @@ class SubscriptionLifecycle implements SubscriptionLifecycleInterface
         foreach ([
             SubscriptionChargeInterface::STATUS_PENDING,
             SubscriptionChargeInterface::STATUS_IN_PROGRESS,
+            SubscriptionChargeInterface::STATUS_REVIEW,
         ] as $status) {
             $criteria = $this->searchCriteriaBuilder
                 ->addFilter(SubscriptionChargeInterface::SUBSCRIPTION_ID, $subscriptionId)

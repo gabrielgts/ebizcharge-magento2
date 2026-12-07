@@ -30,8 +30,6 @@ class DataAssignObserver extends AbstractDataAssignObserver
         'cc_type',
         'cc_owner',
         // ACH
-        AchDataBuilder::KEY_ACCOUNT,
-        AchDataBuilder::KEY_ROUTING,
         AchDataBuilder::KEY_ACCOUNT_TYPE,
         // Vault
         'public_hash',
@@ -55,6 +53,13 @@ class DataAssignObserver extends AbstractDataAssignObserver
 
         $payment = $this->readPaymentModelArgument($observer);
         $this->moveCardDataToMemory($payment, $additional);
+        $account = trim((string) ($additional[AchDataBuilder::KEY_ACCOUNT] ?? ''));
+        $routing = trim((string) ($additional[AchDataBuilder::KEY_ROUTING] ?? ''));
+        if ($account !== '' || $routing !== '') {
+            $this->sensitivePaymentData->storeBankData((int) $payment->getQuoteId(), $account, $routing);
+        }
+        $payment->unsAdditionalInformation(AchDataBuilder::KEY_ACCOUNT);
+        $payment->unsAdditionalInformation(AchDataBuilder::KEY_ROUTING);
         foreach (self::ADDITIONAL_KEYS as $key) {
             if (isset($additional[$key]) && $additional[$key] !== '') {
                 $payment->setAdditionalInformation($key, $additional[$key]);
